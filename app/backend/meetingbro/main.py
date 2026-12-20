@@ -37,7 +37,8 @@ from .schemas import (
 )
 from .session.manager import SessionConfig, SessionManager
 from .session.profiles import DEFAULT_RUNTIME_PROFILE, normalize_runtime_profile, runtime_profile_defaults
-from .storage.db import HistorySegment, Storage
+from .storage.db import FinalNoteRevision, HistorySegment, Storage
+from .summarization.heuristic import HeuristicSummarizer
 from .summarization.llm import LLMSummarizer
 from .translation.llm import LLMTranslator
 
@@ -856,6 +857,37 @@ async def correct_transcript(meeting_id: str, segment_id: str, req: TranscriptCo
 async def list_transcript(meeting_id: str) -> list[HistorySegment]:
     storage: Storage = app.state.storage
     return storage.list_segments(meeting_id)
+
+
+@app.get("/meetings/{meeting_id}/final-note-revisions")
+def list_final_note_revisions(meeting_id: str) -> list[FinalNoteRevision]:
+    """List offline revisions separately from the original summaries."""
+    return app.state.storage.list_revisions(meeting_id)
+
+
+@app.post("/meetings/{meeting_id}/final-note-revisions")
+def refresh_final_notes(meeting_id: str) -> list[FinalNoteRevision]:
+    """Generate notes locally from saved corrections, bypassing configured providers."""
+    storage: Storage = app.state.storage
+    meeting = storage.get_meeting(meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    if meeting["ended_at"] is None:
+        raise HTTPException(status_code=409, detail="Meeting has not ended.")
+    segments = storage.list_segments(meeting_id)
+    if not any(s.original_text is not None for s in segments):
+        raise HTTPException(status_code=409, detail="Save a transcript correction first.")
+    language = meeting["preferred_summary_language"]
+    content = HeuristicSummarizer().summarize(
+        segments, kind="final_summary", language=language if language in ("de", "zh") else "en",
+    )
+    if not content:
+        raise HTTPException(status_code=422, detail="No excerpts available for final notes.")
+    try:
+        storage.save_revision(meeting_id, segments, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return storage.list_revisions(meeting_id)
 
 
 @app.get("/meetings/{meeting_id}/summaries", response_model=list[SummarySnapshot])

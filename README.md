@@ -12,7 +12,9 @@ MeetingBro transcribes computer audio or your microphone locally with Whisper. F
 
 https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 
-**[Download the offline demo](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [Install on Windows, macOS or Linux](#quick-start)
+**[Windows x64 portable app](https://github.com/armpro24-blip/MeetingBro/releases/latest)** · [Offline browser demo](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html) · [Run from source](#quick-start)
+
+**Windows:** Extract the ZIP, open `MeetingBro.exe` and choose **Download**. The launcher is unsigned. First use downloads about 1.1 GB and needs 4 GB of free space. Then choose **Try sample** to transcribe audio offline without an API key.
 
 **Friday or Monday?** Open `MeetingBro.html` in your browser and search for `Montag`. The two hits show who proposed the change and who agreed. Choose **Copy quote** to keep the original words, speaker and timestamp.
 
@@ -62,7 +64,7 @@ The demo uses a fictional transcript and prepared translations. It needs no inst
 
 ## Before you start
 
-**Please read this before installing.**
+**If you install from source:**
 
 - You will need to type a few commands in a terminal (command prompt). The instructions are step-by-step.
 - **Windows is the easiest platform** right now. On Windows, MeetingBro can capture system audio (everything your speakers play), so it works with any meeting platform automatically.
@@ -78,7 +80,7 @@ The demo uses a fictional transcript and prepared translations. It needs no inst
 
 ## Quick Start
 
-The fastest way to get running is with the provided install / start scripts. See [Step-by-step installation](#step-by-step-installation) below for the manual equivalent.
+To run from source, use the scripts below or follow the [manual instructions](#step-by-step-installation).
 
 **Windows (PowerShell):**
 ```powershell

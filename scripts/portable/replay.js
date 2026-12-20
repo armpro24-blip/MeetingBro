@@ -31,11 +31,15 @@ async function replay(reopen) {
   const [line] = await request(base + "/transcript");
   const edit = text => request(base + "/transcript/" + line.id, "PATCH", { text });
   const corrected = "Synthetic correction";
+  const revisions = base + "/final-note-revisions";
   if (!reopen) {
     const saved = await edit(corrected);
-    return saved.original_text === line.text && saved.text === corrected;
+    const [notes] = await request(revisions, "POST");
+    return saved.original_text === line.text && saved.text === corrected &&
+      notes.is_current && Boolean(notes.content.trim());
   }
-  if (line.text !== corrected) return false;
+  if (line.text !== corrected || !(await request(revisions))[0]?.is_current) return false;
   const result = await request(base + "/export", "POST", {});
-  return result.files.length > 0 && (await edit(null)).text === line.original_text;
+  if (!result.files.length || (await edit(null)).text !== line.original_text) return false;
+  return (await request(revisions))[0]?.is_current === false;
 }

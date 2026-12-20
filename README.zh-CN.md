@@ -12,7 +12,9 @@ MeetingBro 用 Whisper 在本机转写电脑声音或麦克风输入，支持中
 
 https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 
-**[下载免安装离线演示](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [安装桌面端](#快速启动)
+**[Windows x64 免安装版](https://github.com/armpro24-blip/MeetingBro/releases/latest)** · [浏览器离线演示](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html) · [从源码运行](#快速启动)
+
+**Windows 用户**：完整解压 ZIP，打开 `MeetingBro.exe`，点击 **Download**。启动器未签名。首次使用需联网下载约 1.1 GB 组件，请预留 4 GB 空间。之后点击 **Try sample** 即可离线体验语音转写，无需 API Key。
 
 **到底周五还是周一发布？** 用浏览器打开 `MeetingBro.html`，搜索德语 `Montag`（周一），就能找到谁用中文提议改期、谁用英语确认。点 **Copy quote**，复制带时间和发言人的原话。
 
@@ -61,7 +63,7 @@ https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 
 ## 安装前必读
 
-**请务必在安装前阅读以下内容。**
+**如果你从源码安装：**
 
 - 安装过程需要在终端（命令行）中执行少量命令，下方提供了一步一步的指引。
 - **Windows 是目前体验最完善的平台。** Windows 上可直接捕获系统音频（扬声器输出），因此能自动兼容任意会议软件。
@@ -76,7 +78,7 @@ https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 
 ## 快速启动
 
-最快的方式是使用项目提供的安装/启动脚本。手动安装的等效步骤请参见下方的[分步安装](#分步安装)。
+从源码运行时，可以使用下面的脚本，也可以按[分步安装](#分步安装)手动操作。
 
 **Windows (PowerShell):**
 ```powershell

@@ -1,3 +1,4 @@
+import socket
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,60 @@ def history(tmp_path, monkeypatch):
 
 TRANSCRIPT = "/meetings/past/transcript"
 LINE = TRANSCRIPT + "/past-line"
+REVISIONS = "/meetings/past/final-note-revisions"
+
+
+def test_offline_final_notes_lifecycle(history, monkeypatch):
+    client, path = history
+    app.state.storage.insert_snapshot(SummarySnapshot(
+        id="final", meeting_id="past", summary_type="final_summary", language="en",
+        time_start=1, time_end=4, content="Original Monday summary", is_latest=True,
+        created_at=datetime.now(timezone.utc),
+    ))
+    summaries = client.get("/meetings/past/summaries").json()
+    notes = client.get("/meetings/past/notes").json()
+    monkeypatch.setenv("MEETINGBRO_LLM_PROVIDER", "compatible")
+    monkeypatch.setenv("MEETINGBRO_LLM_MODEL", "synthetic")
+    monkeypatch.setenv("MEETINGBRO_LLM_API_KEY", "synthetic")
+    monkeypatch.setenv("MEETINGBRO_LLM_BASE_URL", "https://example.invalid/v1")
+    attempts = []
+
+    def offline(*args, **kwargs):
+        attempts.append(True)
+        raise AssertionError("Unexpected network access")
+
+    # Windows asyncio uses socket.connect internally for its wakeup socket pair.
+    monkeypatch.setattr(socket, "create_connection", offline)
+    monkeypatch.setattr(socket, "getaddrinfo", offline)
+
+    def reopen():
+        app.state.storage.close()
+        app.state.storage = Storage(path)
+        return client.get(REVISIONS).json()
+
+    assert client.post(REVISIONS.replace("past", "missing")).status_code == 404
+    assert client.post(REVISIONS.replace("past", "live")).status_code == 409
+    assert client.post(REVISIONS).status_code == 409
+    assert client.patch(LINE, json={"text": "We decided to ship Tuesday."}).is_success
+    assert client.get(REVISIONS).json() == []
+    first, = client.post(REVISIONS).json()
+    assert first["content"] == "## Possible decisions\n- [1.0-4.0] We decided to ship Tuesday."
+    assert first["is_current"]
+    assert reopen() == [first]
+
+    assert client.patch(LINE, json={"text": "We decided to ship Wednesday."}).is_success
+    stale = {**first, "is_current": False}
+    assert reopen() == [stale]
+    second, previous = client.post(REVISIONS).json()
+    assert previous == stale
+    assert second["is_current"] and "Wednesday" in second["content"] and "Tuesday" not in second["content"]
+    assert client.patch(LINE, json={"text": None}).is_success
+    assert reopen() == [{**second, "is_current": False}, stale]
+    assert client.get("/meetings/past/summaries").json() == summaries
+    assert client.get("/meetings/past/notes").json() == notes
+    assert not attempts
+    assert client.delete("/meetings/past").is_success
+    assert reopen() == []
 
 
 def test_migration_edit_reopen_export_restore(history, tmp_path):
