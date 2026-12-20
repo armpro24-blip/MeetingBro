@@ -1,10 +1,13 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen } = require("electron");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { randomBytes } = require("node:crypto");
 
 const { BackendSupervisor } = require("./backend.cjs");
 const settingsStore = require("./settings-store.cjs");
 
 const isDev = !app.isPackaged;
+const desktopToken = isDev ? null : randomBytes(32).toString("hex");
 
 if (!isDev) {
   const profile = path.join(path.dirname(process.execPath), "profile");
@@ -29,6 +32,31 @@ async function startBackend() {
   await supervisor.start({
     env: settingsStore.settingsToEnv(settings),
     port: settings.backendPort,
+  });
+}
+
+function guardRenderer(contents, index) {
+  const page = pathToFileURL(index).href;
+  contents.on("will-frame-navigate", (event) => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  const requests = contents.session.webRequest;
+  requests.onBeforeSendHeaders((request, done) => {
+    const url = new URL(request.url);
+    if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return done({});
+    const expected = (request.resourceType === "xhr" && url.origin === supervisor.httpBase()) ||
+      (request.resourceType === "webSocket" && url.origin === supervisor.wsBase());
+    if (!expected || supervisor.state !== "ready" || contents.isDestroyed() ||
+        request.webContentsId !== contents.id || request.frame !== contents.mainFrame ||
+        request.frame.url !== page) {
+      return done({ cancel: true });
+    }
+    request.requestHeaders["X-MeetingBro-Token"] = desktopToken;
+    done({ requestHeaders: request.requestHeaders });
+  });
+  // Never forward the injected header or a request body to a redirect target.
+  requests.onHeadersReceived((response, done) => {
+    done({ cancel: response.statusCode >= 300 && response.statusCode < 400 && response.statusCode !== 304 });
   });
 }
 
@@ -57,14 +85,16 @@ function createWindow() {
   if (isDev) {
     win.loadURL("http://localhost:5173");
   } else {
-    win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    const index = path.join(__dirname, "..", "dist", "index.html");
+    guardRenderer(win.webContents, index);
+    win.loadFile(index);
   }
 }
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
 
-  supervisor = new BackendSupervisor({ onStatus: broadcastBackendStatus });
+  supervisor = new BackendSupervisor({ onStatus: broadcastBackendStatus, desktopToken });
 
   // Synchronous so preload can expose the configured backend URLs at load time.
   ipcMain.on("meetingbro:get-backend-bases", (event) => {

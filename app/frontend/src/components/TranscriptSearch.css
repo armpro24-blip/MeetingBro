@@ -12,7 +12,24 @@
   gap: 8px;
 }
 
-.transcript-search input {
+.transcript-search textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  margin-top: 6px;
+}
+
+.transcript-search button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.transcript-search [role="alert"] {
+  color: #b42318;
+}
+
+.transcript-search input,
+.transcript-search textarea {
   flex: 1;
   min-width: 0;
   padding: 8px 10px;

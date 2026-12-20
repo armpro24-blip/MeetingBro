@@ -18,9 +18,10 @@ def test_sample_ends_after_final_summary():
         summarizer = Mock(last_error=None)
         summarizer.summarize.return_value = "Proposal review"
         summarizer.finalize_meeting.return_value = {"final_summary": "Proposal reviewed."}
+        storage = Mock()
         manager = SessionManager(SessionConfig(
             audio_source=source, audio_source_name="sample", asr=asr,
-            summarizer=summarizer, translator=Mock(), storage=Mock(), pre_vad_enabled=False,
+            summarizer=summarizer, translator=Mock(), storage=storage, pre_vad_enabled=False,
             # Unpaced replay queues the entire clip before the consumer can drain it.
             audio_input_queue_max_seconds=30,
             audio_input_queue_warning_seconds=30,
@@ -34,6 +35,7 @@ def test_sample_ends_after_final_summary():
                     assert event.payload["source"] == "sample"
                     seen.append(event.payload["state"])
                     if seen[-1] == "ended":
+                        storage.end_meeting.assert_called_once()
                         break
                 elif event.type == "summary_snapshot":
                     seen.append(event.payload["summary_type"])

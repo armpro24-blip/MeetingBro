@@ -1,5 +1,6 @@
 """Smoke-test an unused Windows portable in a disposable copy with no device discovery."""
 
+import json
 import os
 import shutil
 import socket
@@ -12,7 +13,7 @@ from pathlib import Path
 HOOK = """
 Menu.setApplicationMenu(null);
 require("electron").session.defaultSession.webRequest.onBeforeRequest((request, done) => {
-  done({cancel: !request.url.startsWith("file:")});
+  done({cancel: request.url.includes("/audio/devices")});
 });
 const deadline = Date.now() + 90000;
 const timer = setInterval(async () => {
@@ -22,7 +23,16 @@ const timer = setInterval(async () => {
     const mounted = await mainWindow.webContents.executeJavaScript(
       "document.getElementById('root').childElementCount > 0"
     );
-    require("node:fs").writeFileSync("result.txt", state + " " + mounted);
+    try {
+      if (state !== "ready" || !mounted) throw Error(state);
+      const denied = await fetch(supervisor.httpBase() + "/config");
+      if (denied.status !== 403) throw Error("Missing desktop protection");
+      const passed = await mainWindow.webContents.executeJavaScript(REPLAY_CALL);
+      if (!passed) throw Error("History mismatch");
+      require("node:fs").writeFileSync(RESULT, "passed");
+    } catch (error) {
+      require("node:fs").writeFileSync(RESULT, String(error));
+    }
     app.quit();
   }
 }, 500);
@@ -46,24 +56,31 @@ def check(source: Path) -> None:
         if code.count(marker) != 1:
             raise RuntimeError("Update the smoke hook for the current launcher")
         code = code.replace(marker, replacement)
-    launcher.write_text(code, encoding="utf-8")
+    replay = (Path(__file__).parent / "portable/replay.js").read_text(encoding="utf-8")
     env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE")}
     for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
         env[key] = str(root)
     env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
-    subprocess.run(
-        [str(root / "MeetingBro.exe"), "--disable-audio-output", "--disable-audio-input",
-         "--disable-gpu", "--no-proxy-server"],
-        cwd=root, env=env, check=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    result = (root / "result.txt").read_text()
-    if result != "ready true" or not (root / "profile/meetingbro.db").is_file():
-        raise RuntimeError(f"Launch failed ({result}); see test copy profile/logs/backend.log")
+    for phase in ("sample", "reopen"):
+        result = root / (phase + ".txt")
+        call = f"({replay})({json.dumps(phase == 'reopen')})"
+        launcher.write_text(code.replace("REPLAY_CALL", json.dumps(call)).replace(
+            "writeFileSync(RESULT,", f"writeFileSync({json.dumps(result.name)},"), encoding="utf-8")
+        subprocess.run(
+            [str(root / "MeetingBro.exe"), "--disable-audio-output", "--disable-audio-input",
+             "--disable-gpu", "--no-proxy-server"],
+            cwd=root, env=env, check=True, timeout=210, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if result.read_text() != "passed":
+            raise RuntimeError(f"{phase} failed: {result.read_text()}")
+    exports = root / "profile/exports"
+    if not any("Synthetic correction" in p.read_text(encoding="utf-8") for p in exports.rglob("*.md")):
+        raise RuntimeError("Missing corrected transcript in export")
     log = (root / "profile/logs/backend.log").read_text(encoding="utf-8")
     for expected in ("127.0.0.1:8765", "whisper_device=cpu", "compute=int8", str(root / "resources/small")):
         if expected not in log:
             raise RuntimeError(f"Missing log evidence: {expected}")
-    print("Renderer mounted, backend ready on loopback with bundled small CPU int8 and local database")
+    print("CPU int8 replay, protected API, restart, export and restore passed")
 
 
 if __name__ == "__main__":

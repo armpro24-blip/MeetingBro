@@ -1,0 +1,58 @@
+import asyncio
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import Mock
+
+import numpy as np
+
+from meetingbro.asr.base import ASRSegment
+from meetingbro.audio.capture import AudioChunk
+from meetingbro.session.manager import SessionConfig, SessionManager
+
+
+class Burst:
+    sample_rate = 16000
+
+    async def stream(self):
+        for i in range(7):
+            yield AudioChunk(samples=0.03 * np.sin(np.arange(self.sample_rate, dtype=np.float32)),
+                             sample_rate=self.sample_rate, start_time=i)
+
+
+class SessionBacklogTests(IsolatedAsyncioTestCase):
+    async def test_balanced_defers_rolling_until_audio_recovers(self):
+        # Compress cadence to one second; queue a burst just below the drop limit.
+        asr = Mock()
+        asr.transcribe.side_effect = [
+            [ASRSegment(start_time=0, end_time=1, text=f'Agenda item {i}.',
+                        language='en', confidence=0.98)]
+            for i in range(7)
+        ]
+        notes = Mock(uses_offline_notes=True)
+        notes.summarize.return_value = 'Agenda update'
+        notes.finalize_meeting.return_value = {'final_summary': 'Complete'}
+        storage = Mock()
+        manager = SessionManager(SessionConfig(
+            Burst(), asr, notes, None, storage, audio_chunk_seconds=1,
+            asr_accumulation_seconds=1, pre_vad_enabled=False, rolling_interval_seconds=1,
+        ))
+        self.addCleanup(manager._shutdown_executors)
+        state = manager._state
+        rolling = []
+        emit = manager._emit_rolling
+
+        async def record(**kwargs):
+            rolling.append(state.audio_input_backlog_seconds)
+            await emit(**kwargs)
+
+        manager._emit_rolling = record
+        await asyncio.wait_for(manager._run(), timeout=5)
+        self.assertEqual(state.audio_input_queue_drop_total, 0)
+        self.assertEqual(state.audio_input_backlog_seconds, 0)
+        self.assertEqual(state.resource_pressure_level, 'normal')
+        self.assertEqual(asr.transcribe.call_count, 7)
+        snapshots = [c.args[0] for c in storage.insert_snapshot.call_args_list]
+        final, = [s for s in snapshots if s.summary_type == 'final_summary']
+        self.assertEqual(final.content, 'Complete')
+        self.assertEqual(len(final.source_segment_ids), 7)
+        self.assertTrue(any(s.summary_type == 'rolling_summary' for s in snapshots))
+        self.assertLess(max(rolling), 3, rolling)

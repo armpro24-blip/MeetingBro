@@ -16,9 +16,17 @@ function highlight(text: string, pattern: RegExp | null) {
   );
 }
 
+interface TranscriptSearchProps {
+  segments: TranscriptSegment[];
+  onSave?: (id: string, text: string | null) => Promise<void>;
+  busy?: boolean;
+}
+
 /** Search locally, counting each matching segment once. */
-export function TranscriptSearch({ segments }: { segments: TranscriptSegment[] }) {
+export function TranscriptSearch({ segments, onSave, busy }: TranscriptSearchProps) {
   const [query, setQuery] = useState("");
+  const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const attempt = useRef(0);
   const [feedback, setFeedback] = useState<{ id: string; message: string } | null>(null);
@@ -27,6 +35,19 @@ export function TranscriptSearch({ segments }: { segments: TranscriptSegment[] }
     setQuery(value);
     attempt.current++;
     setFeedback(null);
+  }
+
+  async function save(id: string, text: string | null) {
+    if (!onSave) return;
+    setError(null);
+    attempt.current++;
+    setFeedback(null);
+    try {
+      await onSave(id, text);
+      setEdit(null);
+    } catch (err) {
+      setError({ id, message: `Could not save correction: ${(err as Error).message}` });
+    }
   }
 
   async function copy(segment: TranscriptSegment) {
@@ -60,10 +81,39 @@ export function TranscriptSearch({ segments }: { segments: TranscriptSegment[] }
         <header>
           <span>{elapsed(segment.start_time)}</span>
           {segment.speaker_id}
-          <button type="button" onClick={() => copy(segment)}>Copy quote</button>
+          <button type="button" disabled={busy} onClick={() => copy(segment)}>Copy quote</button>
+          {onSave && !edit && (
+            <button type="button" disabled={busy} onClick={() => setEdit({ id: segment.id, text: segment.text })}>
+              Edit
+            </button>
+          )}
         </header>
         {feedback?.id === segment.id && <small role="status">{feedback.message}</small>}
-        <p dir="auto">{highlight(segment.text, pattern)}</p>
+        {segment.original_text != null && <b>Corrected</b>}
+        {edit?.id === segment.id ? (
+          <>
+            <textarea autoFocus aria-label="Correct transcript" dir="auto" rows={3}
+              value={edit.text} disabled={busy}
+              onChange={(event) => setEdit({ ...edit, text: event.target.value })} />
+            <button type="button" disabled={busy || !edit.text.trim()} onClick={() => save(segment.id, edit.text)}>
+              Save
+            </button>{" "}
+            <button type="button" disabled={busy} onClick={() => { setEdit(null); setError(null); }}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <p dir="auto">{highlight(segment.text, pattern)}</p>
+        )}
+        {segment.original_text != null && (
+          <>
+            <p dir="auto"><b>Original:</b> {segment.original_text}</p>
+            {onSave && !edit && (
+              <button type="button" disabled={busy} onClick={() => save(segment.id, null)}>Restore original</button>
+            )}
+          </>
+        )}
+        {error?.id === segment.id && <p role="alert">{error.message}</p>}
         {translations.map(([language, text]) => (
           <p key={language} lang={language} dir="auto">
             <b>{language.toUpperCase()}</b> {highlight(text, pattern)}
@@ -78,13 +128,14 @@ export function TranscriptSearch({ segments }: { segments: TranscriptSegment[] }
       <div role="search">
         <input
           ref={input}
+          disabled={!!edit || busy}
           aria-label="Search transcript and translations"
           placeholder="Search transcript and translations"
           value={query}
           onChange={(event) => changeQuery(event.target.value)}
         />
         {query && (
-          <button type="button" onClick={() => { changeQuery(""); input.current?.focus(); }}>
+          <button type="button" disabled={!!edit || busy} onClick={() => { changeQuery(""); input.current?.focus(); }}>
             Clear
           </button>
         )}

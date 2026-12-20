@@ -17,6 +17,7 @@ export interface TranscriptSegment {
   start_time: number;
   end_time: number;
   text: string;
+  original_text?: string | null;
   original_language: LanguageCode | "unknown";
   speaker_id: string | null;
   confidence: number;

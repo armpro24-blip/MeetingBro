@@ -1,4 +1,4 @@
-// Thin fetch wrappers over the backend's read-only/validation endpoints.
+// Thin fetch wrappers over the backend's HTTP endpoints.
 
 import type { ExportMeetingResponse, Note, SummarySnapshot, TranscriptSegment } from "../types";
 
@@ -75,6 +75,19 @@ export async function fetchMeetings(limit = 100): Promise<MeetingListItem[]> {
 export async function fetchMeetingTranscript(id: string): Promise<TranscriptSegment[]> {
   const res = await fetch(`${httpBase()}/meetings/${id}/transcript`);
   if (!res.ok) throw new Error(`transcript ${res.status}`);
+  return res.json();
+}
+
+export async function correctTranscript(id: string, segmentId: string, text: string | null): Promise<TranscriptSegment> {
+  const res = await fetch(`${httpBase()}/meetings/${id}/transcript/${segmentId}`, {
+    method: "PATCH",
+    redirect: "error",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (res.status === 404) throw new Error("Segment no longer exists. Reopen History.");
+  if (res.status === 409) throw new Error("Meeting has not ended.");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
