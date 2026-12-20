@@ -1019,26 +1019,12 @@ class SessionManager:
         return "Glossary: " + ", ".join(terms) + "."
 
     def _build_whisper_prompt(self) -> Optional[str]:
-        """Combine static vocabulary hint with recent Qwen preview context.
+        """Keep provisional captions out of the formal decoder's context.
 
-        Qwen's current preview is passed as Whisper's initial_prompt so Whisper
-        is biased toward the vocabulary and phrasing already heard — the main
-        "1+1>2" synergy between the two engines.  The combined string is capped
-        at 200 characters to stay well within Whisper's ~224-token prompt budget.
-
-        IMPORTANT: only the *current* rolling preview is included, never an
-        accumulating running transcript.  Accumulating context re-creates the
-        conditioning-loop hallucination this codebase explicitly defends against.
+        Preview windows can overlap the speech being decoded. Whisper may
+        treat those words as prior context and omit or repeat them.
         """
-        base = self._format_vocabulary_prompt(self._cfg.vocabulary_hint)
-        if self._has_dedicated_preview_asr():
-            preview = self._state.fast_preview_segment
-            if preview is not None:
-                qwen_ctx = preview.text.strip()
-                if qwen_ctx:
-                    combined = f"{base} {qwen_ctx}".strip() if base else qwen_ctx
-                    return combined[:200]
-        return base or None
+        return self._format_vocabulary_prompt(self._cfg.vocabulary_hint) or None
 
     def _merge_overlapping_qwen_previews(
         self,
