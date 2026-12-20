@@ -55,7 +55,7 @@ class OllamaTests(TestCase):
                          ["/api/tags", "/api/show", "/api/show", "/api/show"])
 
     def test_keyless_test_summary_refinement_and_finalization(self):
-        final = '{"chapters":[],"action_items":[],"final_summary":"done"}'
+        final = '{"highlights":[1]}'
         self.conn.getresponse.side_effect = [
             response(data) for answer in [CHAT, CHAT, CHAT, {"message": {"content": final}}]
             for data in [TAGS, SHOW, answer]
@@ -76,7 +76,9 @@ class OllamaTests(TestCase):
         for kind in ("rolling_summary", "refined_transcript"):
             self.assertEqual(llm.summarize(self.segments, kind=kind, language="en"), "Synthetic answer")
             self.assertIsNone(llm.last_error)
-        self.assertEqual(llm.finalize_meeting(self.segments, language="en")["final_summary"], "done")
+        notes = llm.finalize_meeting(self.segments, language="en")
+        self.assertIn("[0.0-1.0] Synthetic meeting.", notes["final_summary"])
+        self.assertIn("format", json.loads(self.conn.request.call_args.args[2]))
         for call in self.connect.call_args_list:
             self.assertEqual(call.args, ("127.0.0.1", 11434))
         for call in self.conn.request.call_args_list:
@@ -85,6 +87,32 @@ class OllamaTests(TestCase):
             if call.args[1] == "/api/chat":
                 self.assertEqual(json.loads(call.args[2])["model"], MODEL)
         self.assertIn("Synthetic meeting.", self.conn.request.call_args.args[2])
+
+    def test_bad_selection_returns_source_without_retry_or_provider_text(self):
+        for raw in ('private', '{"highlights":[2]}', '{"highlights":[true]}',
+                    '{"highlights":[1],"assignee":"private"}', '{"highlights":[]}'):
+            with self.subTest(raw=raw):
+                self.conn.reset_mock()
+                self.conn.getresponse.side_effect = [
+                    response(TAGS), response(SHOW), response({"message": {"content": raw}}),
+                ]
+                llm = LLMSummarizer()
+                result = llm.finalize_meeting(self.segments, language="en")
+                self.assertIn("Synthetic meeting.", result["final_summary"])
+                self.assertIsNotNone(llm.last_error)
+                self.assertNotIn("private", str(result) + llm.last_error)
+                self.assertEqual(self.conn.request.call_count, 3)
+
+    def test_actions_are_quotes_not_inferred_assignments(self):
+        self.conn.getresponse.side_effect = [
+            response(TAGS), response(SHOW), response({"message": {"content": '{"highlights":[1,1]}'}}),
+        ]
+        line = "I will send the updated drawing on Friday."
+        self.segments[0].text = line
+        notes = LLMSummarizer().finalize_meeting(self.segments, language="en")
+        self.assertEqual(notes["action_items"], [{"text": line, "assignee": None, "due": None}])
+        self.assertEqual(len(notes["chapters"]), 1)
+        self.assertEqual(notes["chapters"][0]["time_end"], 1)
 
     def test_missing_or_changed_model_never_receives_meeting(self):
         for replies in [

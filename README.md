@@ -298,7 +298,7 @@ cd ../..
 
 **Offline only** extracts original quotes with timestamps. It does not rewrite speech or translate. The default uses offline notes unless a provider is already configured.
 
-**Local Ollama** adds generated summaries and transcript refinement. Start [Ollama](https://ollama.com/download) with a local chat model installed. Open **Settings > Local Ollama > Find installed models**, select the model, test the connection and save. This mode leaves translation off. If the machine struggles with two models, switch back to offline notes.
+**Local Ollama** drafts live summaries and transcript revisions. For final notes it selects timestamped quotes, leaving owners and due dates unassigned. Start [Ollama](https://ollama.com/download) with a local chat model installed. Open **Settings > Local Ollama > Find installed models**, select the model, test the connection and save. This mode leaves translation off. If the machine struggles with two models, switch back to offline notes.
 
 **With a key:** the easiest way is the in-app **Settings (⚙)** panel — paste your key, pick a provider preset, and click **Test connection**. Or set these three lines in your `.env` file:
 

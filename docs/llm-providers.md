@@ -121,8 +121,11 @@ MEETINGBRO_LLM_MODEL=mistral-small-latest
 ### 5. Ollama
 
 1. Start [Ollama](https://ollama.com/download) on this computer. Install a local chat model from the [library](https://ollama.com/library) if you need one. This separate download uses disk space and bandwidth.
+
+   **Before downloading:** Qwen2.5 0.5B is a 398 MB example. In one Windows CPU test, the Ollama service and runner used about 574 MiB of memory after a short synthetic meeting. This excludes Whisper and the desktop app. Longer contexts can require more. On a constrained computer, start with **Offline only**.
+
 2. In MeetingBro Settings, choose **Local Ollama** and **Find installed models**. Select a model, test the connection and save between recordings.
-3. Try a sample meeting. Check the generated notes against the transcript, especially names and numbers.
+3. Try a sample meeting. Check live drafts against the transcript, especially names and numbers. For final notes, Ollama selects up to ten excerpts from up to thirty candidates. The app supplies their original text and times. Invalid selections fall back to offline excerpts.
 
 MeetingBro connects directly to a trusted local server at `127.0.0.1:11434`. It checks installed model metadata before sending meeting text. Cloud models and translation are unavailable in this mode. If no compatible model appears, check that Ollama is running with a local chat model, or select **Offline only** for timestamped excerpts.
 

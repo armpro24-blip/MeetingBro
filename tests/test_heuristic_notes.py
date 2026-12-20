@@ -17,6 +17,79 @@ def transcript(*texts):
 
 
 class OfflineNotesTests(TestCase):
+    def test_punctuated_replay_without_speaker_labels(self):
+        head = "for next quarter, and say agreed said Alice Wildreff to updated budget and Bob will review"
+        tail = "the hiring plan, and said Arish."
+        segments = transcript(head, tail)
+        segments[0].speaker_id = segments[1].speaker_id = None
+        segments[1].start_time = segments[0].end_time
+        result = HeuristicSummarizer().finalize_meeting(segments, language="en")
+        self.assertEqual(result["action_items"], [])
+        self.assertEqual(result["final_summary"], f"## Possible follow-ups\n- [0.0-9.0] {head} {tail}")
+
+    def test_split_follow_up_evidence(self):
+        for head, tail, separator in (
+            ("Next, Bob will review", "the hiring plan and said Arish", " "),
+            ("We will prepare", "our estimate, noted the chair.", " "),
+            ("I'll send", "our updated schedule.", " "),
+            ("I will send", "the correction.", " "),
+            ("Ich prüfe", "den neuen Entwurf.", " "),
+            ("我会更新", "项目报告。", ""),
+        ):
+            with self.subTest(head=head):
+                segments = transcript("Intro. " + head, tail + "\nMore context.")
+                result = HeuristicSummarizer(max_final_sentences=1).finalize_meeting(
+                    segments, language="en"
+                )
+                self.assertEqual(result["action_items"], [])
+                self.assertEqual(result["final_summary"],
+                                 f"## Possible follow-ups\n- [0.0-9.0] {head}{separator}{tail}")
+                self.assertEqual(segments[0].text, "Intro. " + head)
+
+    def test_unrelated_or_doubtful_continuation(self):
+        for head, tail in (
+            ("I will send", "the weather is fine."),
+            ("I'll review", "the report if approved."),
+            ("Maybe Sam will check", "the draft."),
+            ("Ich schicke", "die Sitzung ist vorbei."),
+            ("Ich prüfe", "den Bericht nicht."),
+            ("我会更新", "天气很好。"),
+            ("我会更新", "报告吗？"),
+            ("I will send", "Actually, no."),
+            ("I doubt Sam will review", "the plan."),
+            ("I will send", "the agenda instead."),
+            ("I will send", "the agenda, and Sam left."),
+            ("We will prepare", "the estimate, and said not today."),
+            ("We will prepare", "the estimate, and added cancel that."),
+            ("We will prepare", "the estimate, noted the chair?"),
+        ):
+            with self.subTest(tail=tail):
+                notes = HeuristicSummarizer().finalize_meeting(
+                    transcript(head, tail), language="en"
+                )["final_summary"]
+                self.assertNotIn("## Possible", notes)
+                self.assertIn(f"[0.0-4.0] {head}", notes)
+                self.assertIn(f"[5.0-9.0] {tail}", notes)
+
+    def test_split_follow_up_boundaries_and_withdrawal(self):
+        for change in ("speaker", "pause", "quality", "Scratch that.", "Correction: next week."):
+            with self.subTest(change=change):
+                segments = transcript("We will prepare", "the agenda.")
+                if change == "speaker":
+                    segments[1].speaker_id = "Speaker_3"
+                elif change == "pause":
+                    segments[1].start_time = 8
+                elif change == "quality":
+                    segments[1].quality = "low"
+                else:
+                    segments = transcript("We will prepare", "the agenda.", change)
+                notes = HeuristicSummarizer().finalize_meeting(segments, language="en")["final_summary"]
+                self.assertNotIn("## Possible", notes)
+                if len(segments) == 3:
+                    self.assertIn("[0.0-9.0] We will prepare the agenda.", notes)
+                else:
+                    self.assertNotIn("[0.0-9.0]", notes)
+
     def test_mixed_meeting(self):
         segments = transcript(
             "The pilot went well. We agreed to expand the pilot.",

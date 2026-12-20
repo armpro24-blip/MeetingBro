@@ -144,7 +144,7 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
                 </select>
               </label>
               {local && <>
-                <p className="settings-hint">Use a trusted local Ollama server at 127.0.0.1:11434. No downloads or cloud fallback. Translation stays off. If generation fails, you’ll see a warning and offline highlights.</p>
+                <p className="settings-hint">Use a trusted local Ollama server at 127.0.0.1:11434. Live drafts can contain mistakes. Final notes use transcript quotes. No automatic downloads, cloud fallback or translation. If generation fails, you’ll see a warning and offline highlights.</p>
                 <button type="button" className="settings-btn" disabled={discovering || testing} onClick={onDiscover}>
                   {discovering ? "Looking…" : "Find installed models"}
                 </button>
