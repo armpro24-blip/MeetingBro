@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 | **麦克风捕获** | 支持 Windows、macOS、Linux 现场会议 |
 | **本地或云端大模型** | 支持 OpenAI、Groq、Ollama 等任意兼容 OpenAI API 的 LLM 生成摘要 |
 
-> **无需 API Key 即可使用转录功能。** 若未配置 LLM，摘要功能将自动降级为本地关键词提取。
+> **无需 API Key。** 点击 **Try sample** 即可试用。会议结束后，可按时间戳核对原话、可能的决定和跟进事项。
 
 ---
 
@@ -70,7 +70,7 @@ https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 - **MeetingBro 提供三种运行模式**：`仅摘要`（适合低配设备）、`均衡`（推荐大多数用户）、`高性能`（适合高配设备，追求更强实时性）。
 - **识别语言与运行模式相互独立。** 若会议为单一语言，可固定语言以获得更精准的识别；多语言会议建议设为 `自动检测`。
 - **Qwen3 预览模型为可选高级配置**（约 700 MB）。建议普通用户先不安装，仅在需要独立快速预览通道的高配设备上启用。
-- **LLM API Key 为可选项。** 没有 Key 的情况下，转录功能完全不受影响；仅 AI 摘要和翻译需要配置 Key。
+- **配置较低的电脑**可以选 **Offline only**，只运行语音识别，直接从转写中整理摘录。
 
 ---
 
@@ -291,12 +291,12 @@ cd ../..
 
 ## LLM 配置（AI 摘要）
 
-MeetingBro 使用**可选**的云端或本地大模型来提供以下功能：
+**Offline only** 从整场转写中选取带时间戳的摘录，不需要第二个模型。默认模式会沿用已有的服务配置。
 
-- AI 会议纪要（滚动摘要与会议看板）
-- 中、英、德三语翻译
+**Local Ollama** 可免密钥生成实时摘要和校订草稿。先在本机运行 [Ollama](https://ollama.com/download) 并安装聊天模型，然后在设置里选 **Local Ollama → Find installed models**，选择模型并测试，会议结束后保存。
 
-**没有 Key 的情况下：** 转录功能完全正常，摘要将降级为关键词提取。
+
+最终纪要由模型筛选原句，时间取自转写记录。系统不自动填写负责人或截止日期。请核对人名、数字和否定词。这种模式不提供翻译。
 
 **有 Key 的情况下：** 在 `.env` 文件中设置以下三行：
 
@@ -308,11 +308,11 @@ MEETINGBRO_LLM_MODEL=gpt-4o-mini
 
 > 最简单的方式是使用应用内 **设置（⚙）** 面板：粘贴 Key、选择服务商预设,然后点击 **测试连接**。也可以按上面方式写入 `.env`。
 
-支持的提供商包括 **OpenAI、Groq、Mistral AI、OpenRouter、Together AI**，以及完全本地的 **Ollama**（无需 Key，数据不出本机）。
+云端服务可选 OpenAI、Groq、Mistral AI、OpenRouter、Together AI 等。
 
 → **各提供商的完整配置方法请参见 [docs/llm-providers.md](docs/llm-providers.md)。**
 
-> **隐私说明：** 只有文本转录稿会被发送到你配置的 LLM 提供商。音频捕获和 Whisper 转录全程在本地运行。若使用 Ollama 等本地 LLM，数据完全不会离开你的设备。
+> **隐私说明：** 云端模型会收到会议文本和上下文，可能包括姓名、词表及之前的摘要。希望完全不调用模型服务时，请选择 **Offline only**。
 
 ---
 

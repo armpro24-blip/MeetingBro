@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Sequence
+from typing import Iterator, NamedTuple, Sequence
 
 from ..schemas import LanguageCode, TranscriptSegment
 from .base import Summarizer, SummaryKind
@@ -94,15 +94,19 @@ _DECISION = re.compile(
     r"|(?:我们|大家)(?:一致|已经)?(?:决定|同意|确定)|决定[：:]",
     re.I,
 )
+_EN_VERB = (
+    r"(?:send|share|prepare|review|check|update|draft|schedule|"
+    r"take care of|contact|write|finish|test|fix|deliver|call|handle)"
+)
+_DE_HEAD = r"ich (?:schicke|sende|prüfe|übernehme|kümmere mich|erstelle|aktualisiere)"
+_ZH_VERB = r"(?:整理|发|检查|准备|更新|跟进|联系|确认|安排|修复|提交|完成|测试|处理|提供|写|分享|负责)"
 _FOLLOW_UP = re.compile(
-    r"(?:i|we)(?:['’]ll| will) (?:send|share|prepare|review|check|update|draft|schedule|"
-    r"follow up|take care of|contact|write|finish|test|fix|deliver|call|handle)\b"
-    r"|ich (?:schicke|sende|prüfe|übernehme|kümmere mich|erstelle|aktualisiere)\b"
+    rf"(?:i|we)(?:['’]ll| will) (?:{_EN_VERB}|follow up)\b"
+    rf"|{_DE_HEAD}\b"
     r"|ich werde .*(?:schicken|senden|prüfen|erstellen|übernehmen|vorbereiten|"
     r"aktualisieren|klären|anrufen|testen|liefern|teilen|schreiben)\b"
     r"|(?:action item|todo|aufgabe):\s+"
-    r"|我们?(?:负责|(?:来|会|将).{0,16}(?:整理|发|检查|准备|更新|跟进|联系|确认|"
-    r"安排|修复|提交|完成|测试|处理|提供|写|分享|负责))|待办[：:]",
+    rf"|我们?(?:负责|(?:来|会|将).{{0,16}}{_ZH_VERB})|待办[：:]",
     re.I,
 )
 _DOUBTFUL = re.compile(
@@ -115,49 +119,118 @@ _RETRACTION = re.compile(
     r"\b(?:cancel\w*|retract\w*|revok\w*|scratch that|never mind|forget that|"
     r"abgesagt|abzusagen|absagen|sagen? .{0,100} ab|stornier\w*|zurückgezogen|doch nicht|"
     r"vergiss das|actually,? no|on second thought|called off|call off)\b"
-    r"|取消|撤回|作废|算了|不用了|先别|改主意",
+    r"|取消|撤回|作废|算了|不用了|先别|改主意|^(?:(?:correction|korrektur)\b|更正)",
+    re.I,
+)
+_OPEN_ACTION = re.compile(
+    rf"(?P<en>\b(?:(?-i:[A-Z][a-z]+)|I|we)(?:['’]ll| will) {_EN_VERB})$"
+    rf"|^(?P<de>{_DE_HEAD})$"
+    rf"|^(?P<zh>我们?(?:负责|(?:来|会|将)(?:发送|{_ZH_VERB})))$",
+    re.I,
+)
+_OBJECT = {
+    # Keep trailing reporting phrases verbatim, not arbitrary comma-separated subjects.
+    "en": re.compile(
+        r"(?:the|an?|our|your|my|this|that|these|those) [a-z][\w '-]*"
+        r"(?:,\s+(?:and\s+)?(?:said|added|noted|reported|explained)\s+[\w '-]+)?[.!]?$"
+    ),
+    "de": re.compile(r"(?:de[rmns]|die|das|ein\w*|unser\w*|mein\w*) [A-Za-zÄÖÜäöü][\w -]*[.!]?$"),
+    "zh": re.compile(r"[\u4e00-\u9fff]{0,12}(?:报告|计划|文档|文件|邮件|清单|数据|方案|预算|记录|材料|代码|合同)。?$"),
+}
+_NEW_CLAUSE = re.compile(
+    r"\b(?:is|are|was|were|will|has|have|can|ist|sind|war|waren|hat|haben|wird|werden)\b"
+    r"|\b(?:instead|rather|stattdessen)\b"
+    r"|[是有很]|我们?|他们?|大家",
     re.I,
 )
 
 
-def _final_notes(segments: Sequence[TranscriptSegment], language: LanguageCode, limit: int) -> str:
-    # Keep whole quotes and segment times. Never turn first person into an assignee.
-    decisions: list[str] = []
-    actions: list[str] = []
-    discussion: list[str] = []
+def _note_quotes(
+    segments: Sequence[TranscriptSegment],
+) -> Iterator[tuple[TranscriptSegment, TranscriptSegment, str, bool]]:
+    # Only the last and first quotes of adjacent segments can form a pair.
+    pending = None
+    for i in reversed(range(len(segments))):
+        left = segments[i]
+        for head in reversed(_NOTE_BREAK.split(left.text)):
+            head = head.strip()
+            if not head:
+                continue
+            match = _OPEN_ACTION.search(head) if len(head) <= 200 else None
+            if pending:
+                j, tail, incomplete = pending
+                right = segments[j]
+                if (match and match.lastgroup and j == i + 1 and len(head) + len(tail) < 200
+                        and left.quality == right.quality == "ok"
+                        and left.speaker_id == right.speaker_id
+                        and 0 <= right.start_time - left.end_time <= 1
+                        and _OBJECT[match.lastgroup].fullmatch(tail)
+                        and not _NEW_CLAUSE.search(tail)
+                        and not re.search(r"\b(?:doubt|wonder|hope|suppose|perhaps)\b", head, re.I)
+                        and not _DOUBTFUL.search(head + " " + tail)
+                        and not _RETRACTION.search(head + " " + tail)):
+                    separator = "" if match.lastgroup == "zh" else " "
+                    yield left, right, head + separator + tail, False
+                    pending = None
+                    continue
+                yield right, right, tail, incomplete
+            pending = (i, head, bool(match))
+    if pending:
+        j, tail, incomplete = pending
+        yield segments[j], segments[j], tail, incomplete
+
+
+class NoteQuote(NamedTuple):
+    start: float
+    end: float
+    text: str
+    category: int
+
+
+def note_candidates(segments: Sequence[TranscriptSegment], limit: int) -> list[NoteQuote]:
+    decisions: list[NoteQuote] = []
+    actions: list[NoteQuote] = []
+    discussion: list[NoteQuote] = []
     seen: set[str] = set()
     retracted = False
-    for segment in reversed(segments):
-        for quote in reversed(_NOTE_BREAK.split(segment.text)):
-            quote = quote.strip()
-            if not quote:
-                continue
-            withdrawn = quote.startswith(("?", "？")) or bool(_RETRACTION.search(quote))
-            blocked = retracted or withdrawn
-            retracted = withdrawn
-            key = quote.casefold().rstrip(".。!")
-            if key in seen:
-                continue
-            seen.add(key)
-            group = discussion
-            if (not blocked and segment.quality == "ok" and len(quote) <= 200
-                    and not _DOUBTFUL.search(quote)):
-                if _DECISION.match(quote):
-                    group = decisions
-                elif _FOLLOW_UP.match(quote):
-                    group = actions
-            if len(group) < limit:
-                excerpt = quote if len(quote) <= 200 else quote[:200] + "…"
-                group.append(f"- [{segment.start_time:.1f}-{segment.end_time:.1f}] {excerpt}")
+    for first, last, quote, incomplete in _note_quotes(segments):
+        withdrawn = quote.startswith(("?", "？")) or bool(_RETRACTION.search(quote))
+        blocked = retracted or withdrawn or incomplete
+        retracted = withdrawn
+        key = quote.casefold().rstrip(".。!")
+        if key in seen:
+            continue
+        seen.add(key)
+        group = discussion
+        if (not blocked and first.quality == "ok" and len(quote) <= 200
+                and not _DOUBTFUL.search(quote)):
+            if _DECISION.match(quote):
+                group = decisions
+            elif first is not last or _FOLLOW_UP.match(quote):
+                group = actions
+        if len(group) < limit:
+            excerpt = quote if len(quote) <= 200 else quote[:200] + "…"
+            category = 0 if group is decisions else 1 if group is actions else 2
+            group.append(NoteQuote(first.start_time, last.end_time, excerpt, category))
 
     # Share the sentence budget between signals before filling with context.
     decision_count = min(len(decisions), max((limit + 1) // 2, limit - len(actions)))
     actions = actions[:limit - decision_count]
     groups = (decisions[:decision_count], actions, discussion[:limit - decision_count - len(actions)])
-    return "\n\n".join(
-        "\n".join([f"## {title}", *reversed(items)])
-        for title, items in zip(_NOTE_HEADINGS[language], groups) if items
-    )
+    return [quote for group in groups for quote in reversed(group)]
+
+
+def render_notes(quotes: Sequence[NoteQuote], language: LanguageCode) -> str:
+    sections = []
+    for category, title in enumerate(_NOTE_HEADINGS[language]):
+        lines = [f"- [{q.start:.1f}-{q.end:.1f}] {q.text}" for q in quotes if q.category == category]
+        if lines:
+            sections.append("\n".join([f"## {title}", *lines]))
+    return "\n\n".join(sections)
+
+
+def _final_notes(segments: Sequence[TranscriptSegment], language: LanguageCode, limit: int) -> str:
+    return render_notes(note_candidates(segments, limit), language)
 
 
 class HeuristicSummarizer(Summarizer):

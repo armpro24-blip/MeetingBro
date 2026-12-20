@@ -36,6 +36,7 @@ from ..schemas import (
 )
 from ..storage.db import Storage
 from ..summarization.base import Summarizer
+from ..summarization.heuristic import HeuristicSummarizer
 from ..translation.base import Translator
 
 logger = logging.getLogger(__name__)
@@ -3853,13 +3854,23 @@ class SessionManager:
         if not self._state.segments:
             return
         end = max(s.end_time for s in self._state.segments)
+        summarizer = self._cfg.summarizer
+        # Offline extracts ignore compressed memory and need chronological evidence.
+        offline = isinstance(summarizer, HeuristicSummarizer) or (
+            getattr(summarizer, "uses_offline_notes", False) is True
+        )
+        segments = (
+            sorted(self._state.segments, key=lambda s: s.start_time)
+            if offline else self._summary_context_segments()
+        )
         compressed_context = self._state.latest_meeting_memory or self._state.latest_cumulative_text
         loop = asyncio.get_running_loop()
+        fallback = getattr(summarizer, "last_fallback", None)
         try:
             result = await loop.run_in_executor(
                 self._summary_executor,
-                lambda: self._cfg.summarizer.finalize_meeting(
-                    self._summary_context_segments(),
+                lambda: summarizer.finalize_meeting(
+                    segments,
                     language=self._cfg.summary_language,
                     vocabulary=self._cfg.vocabulary_hint,
                     meeting_memory=self._state.latest_meeting_memory,
@@ -3867,12 +3878,14 @@ class SessionManager:
             )
             if not isinstance(result, dict):
                 raise ValueError("finalize_meeting returned non-dict payload")
+            if getattr(summarizer, "last_fallback", None) is not fallback:
+                await self._maybe_emit_llm_error(fallback)
         except Exception as exc:
             logger.warning("finalize_meeting failed, falling back to legacy final_summary: %s", exc)
             await self._emit("error", ErrorPayload(code="finalize_failed", message=str(exc)))
             await self._build_and_emit_snapshot(
                 summary_type="final_summary",
-                segments=self._summary_context_segments(),
+                segments=segments,
                 time_start=0.0,
                 time_end=end,
                 previous_summary=compressed_context,
@@ -3907,7 +3920,7 @@ class SessionManager:
                 "assignee": None if assignee in (None, "") else str(assignee),
                 "due": None if due in (None, "") else str(due),
             })
-        source_segment_ids = [s.id for s in self._state.segments]
+        source_segment_ids = [s.id for s in segments]
         for kind, content in (
             ("final_summary", str(result.get("final_summary") or "").strip()),
             ("chapter_list", json.dumps(chapters, ensure_ascii=False)),

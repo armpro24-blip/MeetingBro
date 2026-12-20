@@ -74,7 +74,10 @@ class OllamaClient:
     def __init__(self, model: str) -> None:
         self.model = model
 
-    def chat(self, *, system: str, user: str, max_tokens: int, temperature: float = 0.2) -> str:
+    def chat(
+        self, *, system: str, user: str, max_tokens: int,
+        temperature: float = 0.2, schema: dict | None = None,
+    ) -> str:
         """Only submit prompts after confirming this tag still has local weights."""
         if not self.model or self.model not in _installed_tags():
             raise RuntimeError("Choose an installed local Ollama model in Settings.")
@@ -85,6 +88,7 @@ class OllamaClient:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "options": {"num_predict": max_tokens, "temperature": temperature},
             "stream": False,
+            **({"format": schema} if schema is not None else {}),
         }, timeout=90)
         message = result.get("message")
         content = message.get("content") if isinstance(message, dict) else None

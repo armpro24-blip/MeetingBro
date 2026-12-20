@@ -6,11 +6,13 @@ import os
 import re
 from typing import Sequence
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from ..llm import OpenAICompatibleClient
 from ..llm.ollama import OllamaClient
 from ..schemas import LanguageCode, TranscriptSegment
 from .base import Summarizer, SummaryKind
-from .heuristic import HeuristicSummarizer
+from .heuristic import HeuristicSummarizer, note_candidates, render_notes
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,40 @@ _FINALIZE_PROMPT = (
 _LANG_NAMES = {"en": "English", "zh": "Chinese", "de": "German"}
 
 
+class _LocalMinutes(BaseModel):
+    # A model may choose evidence, never supply times, owners or dates.
+    model_config = ConfigDict(strict=True, extra="forbid")
+    highlights: list[int] = Field(min_length=1, max_length=10)
+
+
+def _local_minutes(client: OllamaClient, segments: Sequence[TranscriptSegment], language: LanguageCode) -> dict:
+    rows = sorted(note_candidates(segments, limit=30), key=lambda q: q.start)
+    if not rows:
+        return {"final_summary": "", "chapters": [], "action_items": []}
+    raw = client.chat(
+        system=(
+            "Select up to ten important lines from the transcript. Prioritize decisions, "
+            "commitments, corrections and unresolved questions. Return their line numbers."
+        ),
+        user="\n".join(f"{i}. {q.text}" for i, q in enumerate(rows, 1)),
+        schema=_LocalMinutes.model_json_schema(), temperature=0, max_tokens=128,
+    )
+    numbers = _LocalMinutes.model_validate_json(raw).highlights
+    if not all(1 <= i <= len(rows) for i in numbers):
+        raise ValueError("Invalid source reference")
+    selected = [rows[i - 1] for i in sorted(set(numbers))]
+    return {
+        "final_summary": render_notes(selected, language),
+        "chapters": [
+            {"title": q.text[:60], "summary": q.text, "time_start": q.start, "time_end": q.end}
+            for q in selected
+        ],
+        "action_items": [
+            {"text": q.text, "assignee": None, "due": None} for q in selected if q.category == 1
+        ],
+    }
+
+
 class LLMSummarizer(Summarizer):
     """LLM-backed summarizer.
 
@@ -120,6 +156,12 @@ class LLMSummarizer(Summarizer):
         # A concurrent success can clear last_error before the session sees
         # a fallback. Change this token on every fallback, never on success.
         self.last_fallback: object | None = None
+
+    @property
+    def uses_offline_notes(self) -> bool:
+        return isinstance(self._compatible_client, OllamaClient) or not (
+            self._compatible_client or self._openai_key or self._anthropic_key
+        )
 
     def _ensure_client(self):
         if self._compatible_client is not None:
@@ -255,6 +297,15 @@ class LLMSummarizer(Summarizer):
                 vocabulary=vocabulary,
                 meeting_memory=meeting_memory,
             )
+        if isinstance(self._compatible_client, OllamaClient):
+            try:
+                self.last_error = None
+                return _local_minutes(self._compatible_client, segments, language)
+            except (ValueError, RuntimeError):
+                # Validation errors can include raw output. Do not retry with free-form text.
+                self.last_error = "Ollama could not select valid transcript excerpts."
+                self.last_fallback = RuntimeError(self.last_error)
+                return self._fallback.finalize_meeting(segments, language=language)
         transcript_text = "\n".join(
             f"[{int(s.start_time // 60):02d}:{int(s.start_time % 60):02d}-{int(s.end_time // 60):02d}:{int(s.end_time % 60):02d}] {(s.speaker_id or 'Speaker')}: {s.text}"
             for s in segments if s.text.strip()
