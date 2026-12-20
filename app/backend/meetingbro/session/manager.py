@@ -16,6 +16,7 @@ from typing import AsyncIterator, Awaitable, Callable, Optional
 import numpy as np
 
 from ..asr.base import ASRAdapter, ASRSegment
+from ..asr.faster_whisper_adapter import FasterWhisperAdapter
 from ..audio.capture import AudioChunk, AudioSource
 from ..audio.mixed import MixedAudioSource
 from ..audio.enhancement import AdaptiveNoiseReducer, AudioConditioner
@@ -2887,6 +2888,9 @@ class SessionManager:
         forced_language: Optional[str],
     ):
         audio_seconds = len(samples) / sample_rate
+        asr = self._cfg.asr
+        if self._cfg.asr_retry_enabled and isinstance(asr, FasterWhisperAdapter):
+            asr = asr.for_window()
         try:
             self._state.asr_inflight_start_wall_time = time.monotonic()
             self._state.asr_inflight_audio_seconds = audio_seconds
@@ -2895,7 +2899,7 @@ class SessionManager:
             start = time.perf_counter()
             segments = await loop.run_in_executor(
                 self._asr_executor,
-                lambda m=samples, sr=sample_rate, p=prompt, fl=forced_language: self._cfg.asr.transcribe(
+                lambda m=samples, sr=sample_rate, p=prompt, fl=forced_language: asr.transcribe(
                     m,
                     sr,
                     forced_language=fl,
@@ -2925,7 +2929,7 @@ class SessionManager:
                 retry_start = time.perf_counter()
                 retry_segments = await loop.run_in_executor(
                     self._asr_executor,
-                    lambda m=samples, sr=sample_rate, p=prompt, fl=forced_language: self._cfg.asr.transcribe(
+                    lambda m=samples, sr=sample_rate, p=prompt, fl=forced_language: asr.transcribe(
                         m,
                         sr,
                         forced_language=fl,
