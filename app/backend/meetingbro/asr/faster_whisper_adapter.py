@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+from copy import copy
 from typing import Optional
 
 import numpy as np
@@ -177,6 +178,31 @@ class FasterWhisperAdapter(ASRAdapter):
         self._compute_type = "int8"
         self._model = None
         return True
+
+    def for_window(self) -> FasterWhisperAdapter:
+        """Share up to two CPU encodings between a formal pass and its retry."""
+        model = self._model
+        if self._device != "cpu" or not hasattr(model, "encode"):
+            return self
+
+        # Detection and decoding can differ by one padded frame. Reuse only
+        # byte-identical features, never just the same source audio.
+        cache = {}
+
+        def encode(features: np.ndarray):
+            key = (features.shape, features.dtype, features.tobytes())
+            if key in cache:
+                return cache[key]
+            output = model.encode(features)
+            if len(cache) < 2:
+                cache[key] = output
+            return output
+
+        # Keep the native weights shared, but never patch the shared model.
+        window = copy(self)
+        window._model = copy(model)
+        window._model.encode = encode
+        return window
 
     def transcribe(
         self,
