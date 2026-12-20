@@ -21,7 +21,7 @@ function defaultSettings() {
   return {
     firstRunComplete: false,
     backendPort: 8765,
-    llm: { apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    llm: { provider: "default", ollamaModel: "", apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
     whisperSize: "auto", // auto | tiny | base | small | medium | large-v2 | large-v3
     whisperDevice: "auto", // auto | cpu | cuda
     previewBackend: "qwen3", // qwen3 | shared
@@ -36,7 +36,7 @@ function withDefaults(raw) {
   return {
     ...d,
     ...raw,
-    llm: { ...d.llm, ...(raw.llm || {}) },
+    llm: { ...d.llm, provider: raw.llm?.apiKey ? "compatible" : "default", ...raw.llm },
   };
 }
 
@@ -88,9 +88,18 @@ function settingsToEnv(settings) {
   const env = {};
   env.MEETINGBRO_PORT = String(s.backendPort || 8765);
 
-  if (s.llm && s.llm.apiKey) env.MEETINGBRO_LLM_API_KEY = s.llm.apiKey;
-  if (s.llm && s.llm.baseUrl) env.MEETINGBRO_LLM_BASE_URL = s.llm.baseUrl;
-  if (s.llm && s.llm.model) env.MEETINGBRO_LLM_MODEL = s.llm.model;
+  const { provider, apiKey, baseUrl, model, ollamaModel } = s.llm;
+  if (provider === "ollama") {
+    env.MEETINGBRO_LLM_PROVIDER = "ollama";
+    env.MEETINGBRO_LLM_MODEL = ollamaModel || "";
+  } else if (provider === "compatible" && apiKey) {
+    env.MEETINGBRO_LLM_PROVIDER = "compatible";
+    env.MEETINGBRO_LLM_API_KEY = apiKey;
+    env.MEETINGBRO_LLM_BASE_URL = baseUrl;
+    env.MEETINGBRO_LLM_MODEL = model;
+  } else if (provider !== "default") {
+    env.MEETINGBRO_LLM_PROVIDER = "offline";
+  }
 
   if (s.whisperSize) env.MEETINGBRO_WHISPER_SIZE = s.whisperSize; // backend treats "auto" as recommended
   if (s.whisperDevice) env.MEETINGBRO_WHISPER_DEVICE = s.whisperDevice;

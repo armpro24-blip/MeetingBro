@@ -1,7 +1,6 @@
 # LLM Provider Configuration
 
-MeetingBro uses any **OpenAI-compatible API** for meeting summaries and translation.
-The three environment variables that control it are:
+For notes without a key, select **Offline only** or [use an installed Ollama model](#5-ollama). For a compatible cloud provider, use Settings or these environment variables:
 
 ```env
 MEETINGBRO_LLM_API_KEY=your_api_key_here
@@ -119,42 +118,13 @@ MEETINGBRO_LLM_MODEL=mistral-small-latest
 
 ---
 
-### 5. Ollama (fully local, no API key required)
+### 5. Ollama
 
-Run an LLM entirely on your own machine. No data leaves your device and no API key is needed. Performance depends on your hardware (CPU-only is slow for large models; GPU recommended).
+1. Start [Ollama](https://ollama.com/download) on this computer. Install a local chat model from the [library](https://ollama.com/library) if you need one. This separate download uses disk space and bandwidth.
+2. In MeetingBro Settings, choose **Local Ollama** and **Find installed models**. Select a model, test the connection and save between recordings.
+3. Try a sample meeting. Check the generated notes against the transcript, especially names and numbers.
 
-| | |
-|---|---|
-| Install | https://ollama.com/download |
-| Model library | https://ollama.com/library |
-
-**Setup:**
-```bash
-# Install Ollama, then pull a model
-ollama pull llama3.2
-# Ollama starts a local server on port 11434
-ollama serve
-```
-
-```env
-MEETINGBRO_LLM_API_KEY=ollama
-MEETINGBRO_LLM_BASE_URL=http://localhost:11434/v1
-MEETINGBRO_LLM_MODEL=llama3.2
-```
-
-**Recommended models by hardware:**
-
-| Hardware | Recommended model |
-|---|---|
-| 8 GB RAM (CPU) | `llama3.2:3b` or `qwen2.5:3b` |
-| 16 GB RAM (CPU) | `llama3.2` (8B) or `qwen2.5:7b` |
-| GPU with 8 GB VRAM | `llama3.1:8b` or `mistral` |
-| GPU with 16+ GB VRAM | `llama3.1:70b-q4` |
-
-**Notes:**
-- Summary and translation quality with small local models (3B–8B) is noticeably lower than GPT-4o-mini class models.
-- Suitable for privacy-sensitive environments or offline use.
-- The `MEETINGBRO_LLM_API_KEY` value is not checked by Ollama but the variable must be set to a non-empty string.
+MeetingBro connects directly to a trusted local server at `127.0.0.1:11434`. It checks installed model metadata before sending meeting text. Cloud models and translation are unavailable in this mode. If no compatible model appears, check that Ollama is running with a local chat model, or select **Offline only** for timestamped excerpts.
 
 ---
 

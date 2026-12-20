@@ -32,11 +32,12 @@ class LLMTranslator(Translator):
 
     def __init__(self, *, fallback: Optional[Translator] = None) -> None:
         self._fallback = fallback or PassthroughTranslator()
-        self._anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-        self._openai_key = os.environ.get("OPENAI_API_KEY")
+        mode = os.environ.get("MEETINGBRO_LLM_PROVIDER")
+        self._anthropic_key = os.environ.get("ANTHROPIC_API_KEY") if mode is None else None
+        self._openai_key = os.environ.get("OPENAI_API_KEY") if mode is None else None
         self._anthropic_client = None
         self._openai_client = None
-        self._compatible_client = OpenAICompatibleClient.from_env()
+        self._compatible_client = OpenAICompatibleClient.from_env() if mode in (None, "compatible") else None
         # Last provider error, mirroring LLMSummarizer.last_error so the session
         # manager can surface a silent translation fallback to the UI. None means
         # the most recent attempt succeeded (or no LLM call was attempted).

@@ -21,7 +21,9 @@ def test_sample_ends_after_final_summary():
         manager = SessionManager(SessionConfig(
             audio_source=source, audio_source_name="sample", asr=asr,
             summarizer=summarizer, translator=Mock(), storage=Mock(), pre_vad_enabled=False,
-            audio_input_queue_max_seconds=30,  # Unpaced test replay queues the entire clip.
+            # Unpaced replay queues the entire clip before the consumer can drain it.
+            audio_input_queue_max_seconds=30,
+            audio_input_queue_warning_seconds=30,
         ))
         await manager.start()
         seen = []

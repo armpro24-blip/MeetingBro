@@ -1,0 +1,47 @@
+MeetingBro - private Windows x64 offline test build. Not for distribution.
+
+Run MeetingBro.exe from a writable folder. Keep the whole directory together.
+The profile directory created on first launch contains private settings,
+logs, meeting data and default exports. Do not share a used copy.
+
+Sources and notices
+* MeetingBro: see MeetingBro.txt. Sample: data/sample_en.wav from the source tree.
+* Electron: https://github.com/electron/electron (see version, LICENSE and
+  LICENSES.chromium.html next to MeetingBro.exe).
+* React, React DOM and Scheduler: https://github.com/facebook/react (see
+  notices/react.txt, react-dom.txt and scheduler.txt).
+* CPython: https://www.python.org/downloads/windows/ (resources/runtime/LICENSE.txt).
+  Python package versions, supplied licenses and project URLs are in
+  resources/runtime/Lib/site-packages/*.dist-info. To locate a matching
+  source release use https://pypi.org/project/NAME/VERSION/#files with
+  Name and Version from METADATA. For PyAV's FFmpeg see https://ffmpeg.org/download.html.
+* Whisper small: https://github.com/openai/whisper (MIT); CTranslate2
+  conversion: https://huggingface.co/Systran/faster-whisper-small.
+  Supply config.json, model.bin, tokenizer.json and vocabulary.txt from
+  that model's Files tab in one local directory. No model download at launch.
+
+Rebuild from the MeetingBro source tree with Node, installed frontend
+dependencies including Windows x64 Electron, and a clean standalone x64
+CPython 3.12 runtime containing the CPU backend dependencies:
+python scripts/package_windows.py --runtime RUNTIME --model MODEL_DIR --output NEW_DIR
+
+Whisper MIT License
+Copyright (c) 2022 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

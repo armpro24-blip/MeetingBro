@@ -21,6 +21,7 @@ from .audio import AudioSource, MicrophoneSource, MixedAudioSource, SystemAudioL
 from .audio.devices import enumerate_audio_devices
 from .exporter import export_meeting
 from .hardware import HardwareProfile, detect_hardware_profile
+from .llm.ollama import OllamaClient, installed_models
 from .llm.openai_compatible import OpenAICompatibleClient, OpenAICompatibleConfig, _load_dotenv_if_present
 from .schemas import (
     CreateNoteRequest,
@@ -694,6 +695,10 @@ async def get_config() -> dict:
     # key value — only whether one is configured and a masked tail.
     hardware = getattr(app.state, "hardware_profile", None)
     llm_key = os.environ.get("MEETINGBRO_LLM_API_KEY") or os.environ.get("LONGCAT_API_KEY")
+    mode = os.environ.get("MEETINGBRO_LLM_PROVIDER")
+    remote = mode in (None, "compatible")
+    if not remote:
+        llm_key = None
     return {
         "whisper_size": getattr(app.state, "whisper_size", "auto"),
         "whisper_device": getattr(app.state, "formal_asr_device", "cpu"),
@@ -701,10 +706,11 @@ async def get_config() -> dict:
         "preview_backend": getattr(app.state, "preview_asr_backend_name", "shared"),
         "port": _env_int("MEETINGBRO_PORT", 8765),
         "cuda_available": bool(getattr(hardware, "ctranslate2_cuda_available", False)),
-        "llm_configured": bool(llm_key),
+        "llm_provider": mode,
+        "llm_configured": bool(llm_key or (mode == "ollama" and os.environ.get("MEETINGBRO_LLM_MODEL"))),
         "llm_key_masked": _mask_secret(llm_key),
-        "llm_model": os.environ.get("MEETINGBRO_LLM_MODEL"),
-        "llm_base_url": os.environ.get("MEETINGBRO_LLM_BASE_URL"),
+        "llm_model": os.environ.get("MEETINGBRO_LLM_MODEL") if remote or mode == "ollama" else None,
+        "llm_base_url": os.environ.get("MEETINGBRO_LLM_BASE_URL") if remote else None,
         "hardware": {
             "label": getattr(hardware, "label", "unknown"),
             "summary": getattr(hardware, "summary", None),
@@ -715,8 +721,18 @@ async def get_config() -> dict:
     }
 
 
+@app.get("/config/ollama-models")
+def ollama_models() -> dict:
+    """Discover installed models only when requested by the user."""
+    try:
+        return {"models": installed_models()}
+    except RuntimeError as exc:
+        return {"models": [], "error": str(exc)}
+
+
 class TestLlmRequest(BaseModel):
-    api_key: str
+    provider: str = "compatible"
+    api_key: str = ""
     base_url: Optional[str] = None
     model: Optional[str] = None
 
@@ -725,21 +741,28 @@ class TestLlmRequest(BaseModel):
 async def test_llm(req: TestLlmRequest) -> dict:
     # Validate credentials with one tiny chat call. Does not touch global state
     # and never restarts the backend.
-    api_key = (req.api_key or "").strip()
-    if not api_key:
-        return {"ok": False, "error": "API key is required."}
-    base_url = (req.base_url or "https://api.openai.com/v1").strip().rstrip("/")
-    model = (req.model or "gpt-4o-mini").strip()
-    client = OpenAICompatibleClient(
-        OpenAICompatibleConfig(api_key=api_key, base_url=base_url, model=model, timeout_seconds=20.0)
-    )
+    if req.provider == "ollama":
+        model = req.model or ""
+        client = OllamaClient(model)
+    elif req.provider == "compatible":
+        api_key = req.api_key.strip()
+        if not api_key:
+            return {"ok": False, "error": "API key is required."}
+        base_url = (req.base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        model = (req.model or "gpt-4o-mini").strip()
+        client = OpenAICompatibleClient(
+            OpenAICompatibleConfig(api_key=api_key, base_url=base_url, model=model, timeout_seconds=20.0)
+        )
+    else:
+        return {"ok": False, "error": "Unknown provider."}
 
     loop = asyncio.get_running_loop()
     start = datetime.now(timezone.utc)
     try:
         await loop.run_in_executor(
             None,
-            lambda: client.chat(system="You are a connectivity check.", user="Reply with OK.", max_tokens=5),
+            lambda: client.chat(system="You are a connectivity check.", user="Reply with OK.",
+                                max_tokens=128 if req.provider == "ollama" else 5),
         )
     except Exception as exc:  # noqa: BLE001 - surface the provider error to the UI
         return {"ok": False, "model": model, "error": str(exc)}
