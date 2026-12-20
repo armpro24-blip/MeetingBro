@@ -2114,20 +2114,9 @@ class SessionManager:
                 1,
                 int(self._cfg.audio_input_queue_max_seconds / queue_chunk_seconds),
             )
-            audio_queue: asyncio.Queue[AudioChunk | None] = asyncio.Queue(maxsize=audio_queue_maxsize)
+            # Reserve one control slot: EOF must never displace audio or block cancellation.
+            audio_queue: asyncio.Queue[AudioChunk | None] = asyncio.Queue(maxsize=audio_queue_maxsize + 1)
             self._state.audio_input_backlog_seconds = 0.0
-
-            async def enqueue_end_sentinel() -> None:
-                while audio_queue.full():
-                    dropped = audio_queue.get_nowait()
-                    if dropped is not None:
-                        dropped_seconds = len(dropped.samples) / dropped.sample_rate
-                        self._state.audio_input_backlog_seconds = max(
-                            0.0,
-                            self._state.audio_input_backlog_seconds - dropped_seconds,
-                        )
-                        self._state.audio_input_queue_drop_total += 1
-                await audio_queue.put(None)
 
             async def fast_preview_loop() -> None:
                 if not self._cfg.fast_preview_enabled:
@@ -2159,7 +2148,14 @@ class SessionManager:
                         if self._state.fast_preview_inflight:
                             self._state.fast_preview_skipped += 1
                             continue
-                        if not self._has_dedicated_preview_asr() and self._state.asr_inflight_start_wall_time is not None:
+                        # Separate executors still contend for the same CPU cores.
+                        dedicated = self._has_dedicated_preview_asr()
+                        if self._state.asr_inflight_start_wall_time is not None and (
+                            not dedicated or (
+                                self._cfg.formal_asr_device.lower() == "cpu"
+                                and (self._cfg.preview_asr_device or "cpu").lower() == "cpu"
+                            )
+                        ):
                             self._state.fast_preview_skipped += 1
                             continue
                         if self._state.audio_input_backlog_seconds > self._cfg.fast_preview_max_backlog_seconds:
@@ -2168,11 +2164,7 @@ class SessionManager:
                         if self._asr_safeguard_active():
                             self._state.fast_preview_skipped += 1
                             continue
-                        # When Qwen has its own executor the formal-Whisper RTF is
-                        # irrelevant to preview throughput — they run on separate
-                        # thread pools.  Only gate on Whisper RTF when preview
-                        # shares the same executor (no dedicated preview ASR).
-                        if not self._has_dedicated_preview_asr():
+                        if not dedicated:
                             formal_rtf = self._state.asr_realtime_factor
                             if (
                                 formal_rtf is not None
@@ -2247,7 +2239,7 @@ class SessionManager:
                         append_recent_audio(raw_chunk)
 
                         chunk_seconds = len(raw_chunk.samples) / raw_chunk.sample_rate
-                        while audio_queue.full():
+                        while audio_queue.qsize() >= audio_queue_maxsize:
                             dropped = audio_queue.get_nowait()
                             if dropped is None:
                                 continue
@@ -2269,7 +2261,7 @@ class SessionManager:
                             status="error",
                         )
                 finally:
-                    await enqueue_end_sentinel()
+                    audio_queue.put_nowait(None)
 
             reader_task = asyncio.create_task(read_audio_source())
             preview_task = asyncio.create_task(fast_preview_loop())
@@ -2311,6 +2303,19 @@ class SessionManager:
                         )
                     for chunk in vad_chunks:
                         await consume_asr_chunk(chunk)
+
+                    # Pre-VAD strips silence before it reaches the ASR RMS gate.
+                    # Release only complete candidates; keep fragments for merging.
+                    if (
+                        pre_vad.silence_boundary
+                        and self._cfg.formal_asr_device.lower() == "cpu"
+                        and not accum_samples
+                        and not self._state.pending_segments
+                    ):
+                        preview = self._state.preview_candidate_segment
+                        if preview is not None and self._should_commit_on_silence(preview):
+                            await self._flush_preview_candidate()
+                            self._schedule_live_summaries()
 
                 if not reader_task.done():
                     reader_task.cancel()
