@@ -168,6 +168,11 @@ class PreVadSegmenter:
     def set_trailing_silence_seconds(self, value: float) -> None:
         self._trailing_silence_seconds = max(0.0, float(value))
 
+    @property
+    def has_pending_speech(self) -> bool:
+        """Whether detected speech is awaiting a normal segment flush."""
+        return bool(self._pending_samples)
+
     def _pending_duration_seconds(self) -> float:
         if not self._pending_samples:
             return 0.0
