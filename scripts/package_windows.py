@@ -16,7 +16,7 @@ BACKEND_MODULES = {
     "audio": "capture devices enhancement loopback mixed vad",
     "diarization": "base energy neural",
     "llm": "openai_compatible ollama",
-    "session": "manager profiles",
+    "session": "manager preview_schedule profiles",
     "storage": "db",
     "summarization": "base heuristic llm",
     "translation": "base llm passthrough",

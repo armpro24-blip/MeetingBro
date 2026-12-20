@@ -1,7 +1,7 @@
 import asyncio
 import threading
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -11,6 +11,11 @@ from meetingbro.session.manager import SessionConfig, SessionManager
 
 
 class PreviewPriorityTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.probe = self.enterContext(
+            patch("meetingbro.session.manager.memory_load_percent", return_value=50)
+        )
+
     async def run_session(self, formal_device, preview_device):
         release = threading.Event()
         idle_preview = asyncio.Event()
@@ -55,6 +60,14 @@ class PreviewPriorityTests(IsolatedAsyncioTestCase):
             fast_preview_interval_seconds=0.2,
         ))
         self.addCleanup(manager._shutdown_executors)
+        self.promotion_ticks = []
+        promote = manager._promote_time_stranded_previews
+
+        async def record_promotion(**kwargs):
+            self.promotion_ticks.append(self.probe.call_count)
+            await promote(**kwargs)
+
+        manager._promote_time_stranded_previews = record_promotion
         try:
             await asyncio.wait_for(manager._run(), timeout=5)
         finally:
@@ -67,6 +80,13 @@ class PreviewPriorityTests(IsolatedAsyncioTestCase):
 
     async def test_cpu_preview_waits_for_cpu_formal(self):
         self.assertEqual(await self.run_session("cpu", "cpu"), 0)
+
+    async def test_preview_waits_through_pressure_and_cooldown(self):
+        # Mixed devices allow a preview on tick one unless pressure suppresses it.
+        self.probe.side_effect = [95, 95, 80, 80, 80]
+        self.assertEqual(await self.run_session("cuda", "cpu"), 0)
+        self.assertEqual(self.probe.call_count, 5)
+        self.assertEqual(self.promotion_ticks, [5])
 
     async def test_mixed_devices_still_preview_during_formal(self):
         for devices in [("cuda", "cpu"), ("cpu", "cuda")]:

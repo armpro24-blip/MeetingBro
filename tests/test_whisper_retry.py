@@ -1,12 +1,44 @@
 import asyncio
+from collections import deque
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import Mock
 
 import numpy as np
 
 from meetingbro.asr.faster_whisper_adapter import FasterWhisperAdapter
-from meetingbro.session.manager import SessionConfig, SessionManager
+from meetingbro.audio.capture import AudioChunk
+from meetingbro.session.manager import SessionConfig, SessionManager, snapshot_audio_span
+
+
+class RetryAudioTests(TestCase):
+    def snapshot(self, *spans):
+        chunks = deque(
+            AudioChunk(samples=np.arange(start, end, dtype=np.float32),
+                       sample_rate=100, start_time=start / 100)
+            for start, end in spans
+        )
+        return snapshot_audio_span(chunks, 4, 7, margin_seconds=0.35)
+
+    def test_incomplete_or_discontinuous_core_is_not_retry_audio(self):
+        for spans in (
+            [(700, 800)], [(401, 735)], [(365, 699)],
+            [(365, 500), (501, 735)], [(365, 501), (500, 735)],
+        ):
+            with self.subTest(spans=spans):
+                self.assertIsNone(self.snapshot(*spans))
+
+    def test_contiguous_core_allows_clipped_margins(self):
+        for spans, start, end in (
+            ([(300, 500), (500, 800)], 365, 735),
+            ([(400, 700)], 400, 700),
+            ([(365, 370), (390, 710), (720, 735)], 390, 710),
+        ):
+            with self.subTest(spans=spans):
+                samples, rate, actual_start = self.snapshot(*spans)
+                self.assertEqual(rate, 100)
+                self.assertAlmostEqual(actual_start, start / rate)
+                np.testing.assert_array_equal(samples, np.arange(start, end))
 
 
 class RetryTests(IsolatedAsyncioTestCase):
