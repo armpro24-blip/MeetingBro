@@ -8,6 +8,8 @@ import {
   fetchMeetingNotes,
   fetchMeetingSummaries,
   fetchMeetingTranscript,
+  finalNoteRevisions,
+  type FinalNoteRevision,
   type MeetingListItem,
 } from "../system/backendApi";
 import type { Note, SummarySnapshot, TranscriptSegment } from "../types";
@@ -22,6 +24,7 @@ interface MeetingDetail {
   transcript: TranscriptSegment[];
   summaries: SummarySnapshot[];
   notes: Note[];
+  revisions: FinalNoteRevision[];
 }
 
 // Most-useful cumulative summary to show as the meeting overview, best first.
@@ -108,10 +111,11 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     setDetail(null);
     setActionNote(null);
     setDetailLoading(true);
-    Promise.all([fetchMeetingTranscript(id), fetchMeetingSummaries(id), fetchMeetingNotes(id)])
-      .then(([transcript, summaries, notes]) => {
+    Promise.all([fetchMeetingTranscript(id), fetchMeetingSummaries(id), fetchMeetingNotes(id),
+      finalNoteRevisions(id, "GET")])
+      .then(([transcript, summaries, notes, revisions]) => {
         if (selection.current !== request) return;
-        setDetail({ transcript, summaries, notes });
+        setDetail({ transcript, summaries, notes, revisions });
         setDetailLoading(false);
       })
       .catch((err) => {
@@ -129,8 +133,28 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     try {
       const updated = await correctTranscript(request.id, segmentId, text);
       if (selection.current !== request) return;
-      setDetail({ ...detail, transcript: detail.transcript.map(s => s.id === segmentId ? updated : s) });
+      const changed = detail.transcript.find(s => s.id === segmentId)?.text !== updated.text;
+      setDetail({
+        ...detail,
+        transcript: detail.transcript.map(s => s.id === segmentId ? updated : s),
+        revisions: changed ? detail.revisions.map(r => ({ ...r, is_current: false })) : detail.revisions,
+      });
       if (detail.transcript[0]?.id === segmentId) loadList();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshFinalNotes() {
+    const request = selection.current;
+    if (!request || !detail) return;
+    setBusy(true);
+    setActionNote(null);
+    try {
+      const revisions = await finalNoteRevisions(request.id, "POST");
+      if (selection.current === request) setDetail({ ...detail, revisions });
+    } catch (err) {
+      if (selection.current === request) setActionNote(`Could not update final notes: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -177,6 +201,9 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   if (!open) return null;
 
   const overview = detail ? pickOverview(detail.summaries) : null;
+  const finished = meetings?.find(m => m.id === selectedId)?.ended_at;
+  const corrected = detail?.transcript.some(s => s.original_text != null);
+  const current = detail?.revisions.find(r => r.is_current);
 
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Meeting history" onClick={onClose}>
@@ -223,17 +250,34 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
             {selectedId !== null && !detailLoading && detail && (
               <>
                 <div className="history__detail-actions">
+                  {finished && corrected && !current && (
+                    <button type="button" disabled={busy} onClick={refreshFinalNotes}>
+                      Update final notes offline
+                    </button>
+                  )}
                   <button type="button" onClick={() => onExport(selectedId)} disabled={busy}>Export</button>
                   <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy}>Delete</button>
                 </div>
-                {detail.transcript.some(s => s.original_text != null) && (
-                  <p role="status">Transcript corrected. Notes, summaries and translations were not updated and may be out of date.</p>
+                {corrected && (
+                  <p role="status">Original summaries, notes and translations may be out of date. Offline updates use saved corrections and appear only in History.</p>
                 )}
+                {current && (
+                  <section className="history__section">
+                    <h3>Updated final notes · Offline</h3>
+                    <p className="history__summary">{current.content}</p>
+                  </section>
+                )}
+                {detail.revisions.filter(r => !r.is_current).map(r => (
+                  <details key={r.id}>
+                    <summary>Outdated final notes · {formatStartedAt(r.created_at)}</summary>
+                    <p className="history__summary">{r.content}</p>
+                  </details>
+                ))}
                 <TranscriptSearch key={selectedId} segments={detail.transcript} busy={busy}
-                  onSave={meetings?.find(m => m.id === selectedId)?.ended_at ? saveCorrection : undefined} />
+                  onSave={finished ? saveCorrection : undefined} />
                 {overview && (
                   <section className="history__section">
-                    <h3>Summary</h3>
+                    <h3>{corrected || detail.revisions.length ? "Original summary" : "Summary"}</h3>
                     <p className="history__summary">{overview.content}</p>
                   </section>
                 )}

@@ -91,6 +91,22 @@ export async function correctTranscript(id: string, segmentId: string, text: str
   return res.json();
 }
 
+export interface FinalNoteRevision {
+  id: number;
+  content: string;
+  created_at: string;
+  is_current: boolean;
+}
+
+export async function finalNoteRevisions(id: string, method: "GET" | "POST"): Promise<FinalNoteRevision[]> {
+  const res = await fetch(`${httpBase()}/meetings/${id}/final-note-revisions`, { method, redirect: "error" });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function fetchMeetingSummaries(id: string): Promise<SummarySnapshot[]> {
   const res = await fetch(`${httpBase()}/meetings/${id}/summaries`);
   if (!res.ok) throw new Error(`summaries ${res.status}`);

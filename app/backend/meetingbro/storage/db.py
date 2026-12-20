@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
+from pydantic import BaseModel
+
 from ..schemas import Note, Speaker, SummarySnapshot, SummaryType, TranscriptSegment
 
 
@@ -47,6 +49,14 @@ CREATE TABLE IF NOT EXISTS summary_snapshots (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS final_note_revisions (
+  id INTEGER PRIMARY KEY,
+  meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  is_current INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS notes (
   id TEXT PRIMARY KEY,
   meeting_id TEXT NOT NULL,
@@ -85,6 +95,13 @@ class HistorySegment(TranscriptSegment):
     """History shows effective text and preserves the recognized text when corrected."""
 
     original_text: str | None = None
+
+
+class FinalNoteRevision(BaseModel):
+    id: int
+    content: str
+    created_at: datetime
+    is_current: bool
 
 
 class Storage:
@@ -250,11 +267,41 @@ class Storage:
                 raise KeyError(segment_id)
             if row[0] is None:
                 raise ValueError("meeting has not ended")
-            self._conn.execute(
+            changed = self._conn.execute(
                 "UPDATE transcript_segments SET corrected_text = NULLIF(?, text) "
-                "WHERE meeting_id = ? AND id = ?", (text, meeting_id, segment_id),
+                "WHERE meeting_id = ? AND id = ? AND corrected_text IS NOT NULLIF(?, text)",
+                (text, meeting_id, segment_id, text),
             )
+            if changed.rowcount:
+                self._invalidate_revisions(meeting_id)
             return self._read_segments(meeting_id, segment_id)[0]
+
+    def _invalidate_revisions(self, meeting_id: str) -> None:
+        self._conn.execute(
+            "UPDATE final_note_revisions SET is_current = 0 WHERE meeting_id = ? AND is_current = 1",
+            (meeting_id,),
+        )
+
+    def save_revision(self, meeting_id: str, source: list[HistorySegment], content: str) -> None:
+        """Publish only if the transcript still matches the input to the heuristic."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self._read_segments(meeting_id) != source:
+                raise ValueError("Transcript changed. Reopen History and try again.")
+            self._invalidate_revisions(meeting_id)
+            self._conn.execute(
+                "INSERT INTO final_note_revisions (meeting_id, content, created_at, is_current) VALUES (?, ?, ?, 1)",
+                (meeting_id, content, _iso(_utc_now())),
+            )
+
+    def list_revisions(self, meeting_id: str) -> list[FinalNoteRevision]:
+        """Return offline final notes newest first, including superseded revisions."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, content, created_at, is_current FROM final_note_revisions "
+                "WHERE meeting_id = ? ORDER BY id DESC", (meeting_id,),
+            )
+            return [FinalNoteRevision(id=r[0], content=r[1], created_at=r[2], is_current=r[3]) for r in rows]
 
     def list_segments(self, meeting_id: str) -> list[HistorySegment]:
         with self._lock:
