@@ -39,8 +39,49 @@ from ..storage.db import Storage
 from ..summarization.base import Summarizer
 from ..summarization.heuristic import HeuristicSummarizer
 from ..translation.base import Translator
+from .preview_schedule import PreviewSchedule, memory_load_percent
 
 logger = logging.getLogger(__name__)
+
+
+def snapshot_audio_span(
+    chunks: deque[AudioChunk],
+    start_time: float,
+    end_time: float,
+    *,
+    margin_seconds: float,
+) -> tuple[np.ndarray, int, float] | None:
+    """Return one continuous retry window covering the core; only margins may clip."""
+    if not chunks or end_time <= start_time:
+        return None
+    rate = chunks[-1].sample_rate
+    # Compare on the sample grid so timestamp roundoff cannot create gaps.
+    core_start = round(start_time * rate)
+    core_end = round(end_time * rate)
+    if core_end <= core_start:
+        return None
+    margin = round(margin_seconds * rate)
+    slices: list[np.ndarray] = []
+    first = last = 0
+    for chunk in chunks:
+        offset = round(chunk.start_time * rate)
+        if chunk.sample_rate != rate or offset != last:
+            if slices and first <= core_start and last >= core_end:
+                break
+            slices.clear()
+            if chunk.sample_rate != rate:
+                continue
+        left = max(offset, core_start - margin, 0)
+        right = min(offset + len(chunk.samples), core_end + margin)
+        if left >= right:
+            continue
+        if not slices:
+            first = left
+        slices.append(chunk.samples[left - offset:right - offset])
+        last = right
+    if not slices or first > core_start or last < core_end:
+        return None
+    return np.concatenate(slices).astype(np.float32, copy=False), rate, first / rate
 
 
 @dataclass
@@ -1086,10 +1127,8 @@ class SessionManager:
         """Live "no missed sentences" safety net: promote Qwen previews that are
         older than ``qwen_orphan_max_age_seconds`` with no formal Whisper coverage.
 
-        Called from fast_preview_loop on every tick so stranded previews surface
-        within one interval of going stale, even in chatty meetings without
-        silence pauses (which is when ``_flush_silence_boundary_segments`` would
-        otherwise have triggered the drain).
+        Runs after a healthy preview decode, not during pressure or cooldown,
+        so formal transcription has a chance to catch up first.
         """
         if not self._has_dedicated_preview_asr():
             return
@@ -1604,42 +1643,6 @@ class SessionManager:
                 self._state.snapshot_concat_wall_seconds = time.perf_counter() - concat_start
                 return out, sample_rate, buf_start
 
-            def snapshot_audio_span(
-                start_time: float,
-                end_time: float,
-                *,
-                margin_seconds: float,
-            ) -> tuple[np.ndarray, int, float] | None:
-                if not recent_audio_chunks:
-                    return None
-                sample_rate = recent_audio_chunks[-1].sample_rate
-                span_start = max(0.0, start_time - margin_seconds)
-                span_end = end_time + margin_seconds
-                if span_end <= span_start:
-                    return None
-
-                slices: list[np.ndarray] = []
-                actual_start: Optional[float] = None
-                for chunk in recent_audio_chunks:
-                    if chunk.sample_rate != sample_rate:
-                        continue
-                    chunk_start = chunk.start_time
-                    chunk_end = chunk_start + len(chunk.samples) / sample_rate
-                    if chunk_end <= span_start or chunk_start >= span_end:
-                        continue
-                    start_idx = max(0, int(round((span_start - chunk_start) * sample_rate)))
-                    end_idx = min(len(chunk.samples), int(round((span_end - chunk_start) * sample_rate)))
-                    if end_idx <= start_idx:
-                        continue
-                    if actual_start is None:
-                        actual_start = chunk_start + start_idx / sample_rate
-                    slices.append(chunk.samples[start_idx:end_idx])
-
-                if not slices or actual_start is None:
-                    return None
-                samples = np.concatenate(slices).astype(np.float32, copy=False)
-                return samples.copy(), sample_rate, actual_start
-
             async def try_whisper_retry_for_qwen(orphan: TranscriptSegment) -> bool:
                 if not self._cfg.qwen_targeted_retry_enabled:
                     self._state.qwen_targeted_retry_skipped += 1
@@ -1657,7 +1660,9 @@ class SessionManager:
                     self._state.qwen_targeted_retry_last_reason = "span_too_long"
                     return False
 
-                snap = snapshot_audio_span(orphan.start_time, orphan.end_time, margin_seconds=margin)
+                snap = snapshot_audio_span(
+                    recent_audio_chunks, orphan.start_time, orphan.end_time, margin_seconds=margin,
+                )
                 if snap is None:
                     self._state.qwen_targeted_retry_skipped += 1
                     self._state.qwen_targeted_retry_last_reason = "audio_unavailable"
@@ -2108,9 +2113,10 @@ class SessionManager:
             async def fast_preview_loop() -> None:
                 if not self._cfg.fast_preview_enabled:
                     return
-                interval = max(0.2, self._cfg.fast_preview_interval_seconds)
+                schedule = PreviewSchedule()
                 try:
                     while not self._stopped.is_set():
+                        interval = max(0.2, self._cfg.fast_preview_interval_seconds)
                         scheduled_wakeup = loop.time() + interval
                         try:
                             await asyncio.wait_for(self._stopped.wait(), timeout=interval)
@@ -2122,10 +2128,20 @@ class SessionManager:
                             )
                         if source_generation != self._audio_source_generation or source is not self._cfg.audio_source:
                             return
+                        if not self._cfg.fast_preview_enabled:
+                            continue
                         if not self._pause_gate.is_set():
                             self._state.fast_preview_segment = None
                             await self._emit_transcript_preview()
                             continue
+                        # Sample even on busy ticks. Only count live decode overrun,
+                        # not a stale RTF left over from the previous window.
+                        lag = self._state.audio_input_backlog_seconds
+                        started = self._state.asr_inflight_start_wall_time
+                        duration = self._state.asr_inflight_audio_seconds
+                        if started is not None and duration is not None:
+                            lag = max(lag, time.monotonic() - started - duration)
+                        skip_preview = schedule.should_skip(lag, memory_load_percent())
                         formal_pending = (
                             bool(self._state.pending_segments)
                             or self._state.preview_candidate_segment is not None
@@ -2171,6 +2187,9 @@ class SessionManager:
                         if rms < self._cfg.fast_preview_min_rms:
                             self._state.fast_preview_segment = None
                             await self._emit_transcript_preview()
+                            continue
+                        if skip_preview:
+                            self._state.fast_preview_skipped += 1
                             continue
                         if formal_pending:
                             self._state.preview_continued_during_formal += 1
