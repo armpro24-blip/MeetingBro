@@ -1,0 +1,88 @@
+.transcript-search {
+  --accent: #006a62;
+  color: #203838;
+  font: 14px/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.transcript-search [role="search"],
+.transcript-search header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.transcript-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #9aafad;
+  border-radius: 9px;
+}
+
+.transcript-search button {
+  cursor: pointer;
+  margin-left: auto;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 7px;
+  background: #e4f5f2;
+  color: var(--accent);
+  font: 600 12px/1.5 system-ui, sans-serif;
+}
+
+.transcript-search button:hover {
+  background: #c9efea;
+}
+
+.transcript-search :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.transcript-search small {
+  display: block;
+  margin: 6px 0;
+  font-size: 12px;
+  color: #50686a;
+}
+
+.transcript-search article {
+  padding: 10px 0;
+  border-top: 1px solid #dae7e6;
+}
+
+.transcript-search header {
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.transcript-search header span {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-search p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+}
+
+.transcript-search p[lang] {
+  color: #50686a;
+  font-size: 13px;
+}
+
+.transcript-search b {
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.transcript-search mark {
+  background: #a4f0de;
+  color: #103f38;
+  border-radius: 3px;
+}

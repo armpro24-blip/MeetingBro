@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6f5ef; color: #172f32; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+main { width: min(1120px, 92%); margin: auto; padding-bottom: 5vh; }
+main > header, main > header b { display: flex; align-items: center; gap: 12px; }
+main > header { padding: 22px 0; border-bottom: 1px solid #d6ddd7; justify-content: space-between; }
+main > header b { font-size: 20px; letter-spacing: -.5px; }
+main > header span { color: white; font-size: 14px; padding: 7px; background: #00685e; border-radius: 10px 10px 10px 2px; }
+main > header small, aside small { color: #09685f; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.review { display: grid; grid-template-columns: 2fr 3fr; align-items: start; gap: 6%; margin-top: 40px; }
+aside { padding: 14px 0; }
+h1 { margin: 16px 0; font: 500 clamp(44px, 5vw, 72px)/1.02 Georgia, serif; letter-spacing: -.045em; }
+h2 { font-size: 21px; line-height: 1.24; margin: 6px 0 14px; letter-spacing: -.02em; }
+aside p { color: #415a59; margin: 0; }
+.decision { margin: 32px 0; padding: 18px; border-left: 3px solid #08786d; background: #e4eee6; }
+footer { font-size: 13px; color: #526565; }
+.reader { min-width: 0; background: white; padding: clamp(14px, 2.4vw, 32px); border: 1px solid #d6ddd7; border-radius: 18px; }
+@media (max-width: 760px) {
+  .review { grid-template-columns: 1fr; gap: 12px; margin-top: 10px; }
+  main > header small { text-align: right; font-size: 10px; }
+  .decision { margin: 14px 0 0; padding: 12px; }
+  .decision p, footer { display: none; }
+  .decision h2 { margin-bottom: 0; }
+  h1 { font-size: 38px; margin: 8px 0; }
+}

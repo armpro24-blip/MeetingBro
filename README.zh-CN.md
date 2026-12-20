@@ -4,20 +4,25 @@
 
 # MeetingBro
 
-**开源、本地优先的 AI 会议助手 —— 实时转录、翻译与智能总结。**
+**开会时看实时字幕，会后搜原话。**
 
-MeetingBro 能够监听你的会议内容，实时将语音转录为文字，自动翻译多语言内容，并生成滚动式会议纪要 —— 所有功能无需任何平台插件或 API 集成即可运行。
+MeetingBro 用 Whisper 在本机转写电脑声音或麦克风输入，支持中、英、德三语。无论是 Zoom、Teams、Meet 还是面对面交谈，都能边听边看字幕。摘要可以在本地生成，也可以接入云端模型。
 
-它兼容 Zoom、Teams、Google Meet、BBB 等任意会议平台，因为它直接从电脑本地捕获音频，而非通过会议 API 连接。
+**[下载免安装离线演示](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [观看桌面端视频](https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7) · [安装桌面端](#快速启动)
 
-支持平台：Windows、macOS、Linux。
+**到底周五还是周一发布？** 用浏览器打开 `MeetingBro.html`，搜索德语 `Montag`（周一），就能找到谁用中文提议改期、谁用英语确认。点 **Copy quote**，复制带时间和发言人的原话。
+
+<a href="https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html">
+  <picture>
+    <source media="(max-width: 1024px)" srcset="docs/meeting-search-mobile.png">
+    <img src="docs/meeting-search.png" alt="用德语 Montag 搜到 Lin 的中文提议和 Maya 的英文确认，均附德语译文">
+  </picture>
+</a>
+
+演示采用虚构的会议记录和预先写好的译文，不需要麦克风或 API Key。要体验真实语音转写，请在桌面端点击 **Try sample**。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/armpro24-blip/MeetingBro/actions/workflows/ci.yml/badge.svg)](https://github.com/armpro24-blip/MeetingBro/actions/workflows/ci.yml)
-
----
-
-<video src="https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a96b3cd7" autoplay loop muted playsinline width="100%"></video>
 
 ---
 
@@ -31,6 +36,7 @@ MeetingBro 能够监听你的会议内容，实时将语音转录为文字，自
 | **滚动纪要** | AI 自动生成近 3–5 分钟内容的滚动摘要，实时刷新 |
 | **会议看板** | 累积生成会议概览：议题、决议、待办事项、遗留问题 |
 | **导出笔记** | 一键导出完整转录稿、摘要和会议笔记为 Markdown |
+| **历史会议** | 打开一场会议，搜索原文和已有译文，复制带时间的原话或导出完整记录。 |
 | **系统音频捕获** | 捕获任意会议平台音频（Windows 原生支持；macOS/Linux 需配置虚拟声卡） |
 | **麦克风捕获** | 支持 Windows、macOS、Linux 现场会议 |
 | **本地或云端大模型** | 支持 OpenAI、Groq、Ollama 等任意兼容 OpenAI API 的 LLM 生成摘要 |

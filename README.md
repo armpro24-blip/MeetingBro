@@ -4,20 +4,25 @@
 
 # MeetingBro
 
-**Open-source local-first AI meeting assistant for live transcription, translation, and meeting summaries.**
+**Live captions for the meeting. Searchable quotes for what comes next.**
 
-MeetingBro listens to your meetings, transcribes speech in real time, translates between languages, and generates live summaries — all without requiring any platform plugin or integration.
+MeetingBro transcribes computer audio or your microphone locally with Whisper. Follow English, Chinese and German conversations in Zoom, Teams, Meet or in person. Use local summaries or connect a cloud provider.
 
-It works with Zoom, Teams, Google Meet, BBB, and any other platform, because it captures audio directly from your computer rather than connecting to a meeting API.
+**[Download the offline demo](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [Watch the desktop app](https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7) · [Install on Windows, macOS or Linux](#quick-start)
 
-Platform support: Windows, macOS, and Linux.
+**Friday or Monday?** Open `MeetingBro.html` in your browser and search for `Montag`. The two hits show who proposed the change and who agreed. Choose **Copy quote** to keep the original words, speaker and timestamp.
+
+<a href="https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html">
+  <picture>
+    <source media="(max-width: 1024px)" srcset="docs/meeting-search-mobile.png">
+    <img src="docs/meeting-search.png" alt="Searching for Montag finds Lin’s Chinese proposal and Maya’s English confirmation with German translations">
+  </picture>
+</a>
+
+The demo uses a fictional transcript and prepared translations. It needs no installation, microphone or API key. To try speech recognition, use **Try sample** in the desktop app.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/armpro24-blip/MeetingBro/actions/workflows/ci.yml/badge.svg)](https://github.com/armpro24-blip/MeetingBro/actions/workflows/ci.yml)
-
----
-
-<video src="https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7" autoplay loop muted playsinline width="100%"></video>
 
 ---
 
@@ -31,7 +36,7 @@ Platform support: Windows, macOS, and Linux.
 | **Rolling summary** | AI-generated summary of the last 3–5 minutes, refreshes automatically |
 | **Meeting Board** | Cumulative overview: topics, decisions, action items, open questions |
 | **Exportable notes** | Export full transcript, summary, and notes to Markdown files |
-| **Meeting history** | Revisit, re-export, or delete past meetings from the in-app history browser (🕘) |
+| **Meeting history** | Open a meeting, search its transcript and saved translations, then copy timestamped quotes or export the full record. |
 | **Fast live captions** | Optional streaming preview shows captions in ~1.5 s instead of waiting for the full segment — no extra model needed |
 | **System audio capture** | Capture any meeting platform's audio (Windows native; macOS/Linux with loopback setup) |
 | **Microphone capture** | Works on Windows, macOS, and Linux (in-person meetings) |

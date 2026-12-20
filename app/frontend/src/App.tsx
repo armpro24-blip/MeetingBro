@@ -423,6 +423,12 @@ export default function App() {
 
   const backend = useBackendStatus();
 
+  useEffect(() => {
+    if (state === "ended" && sessionStats?.source === "sample") {
+      setSessionEnabled(false);
+    }
+  }, [state, sessionStats?.source]);
+
   // Load persisted device choices once, and fetch the device list when the
   // backend becomes ready.
   useEffect(() => {
