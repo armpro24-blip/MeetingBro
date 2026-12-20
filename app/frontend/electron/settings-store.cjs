@@ -8,6 +8,7 @@
 // for GUI users. (Terminal users who run scripts/start.* keep using .env.)
 
 const { app } = require("electron");
+const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -24,7 +25,8 @@ function defaultSettings() {
     llm: { provider: "default", ollamaModel: "", apiKey: "", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
     whisperSize: "auto", // auto | tiny | base | small | medium | large-v2 | large-v3
     whisperDevice: "auto", // auto | cpu | cuda
-    previewBackend: "qwen3", // qwen3 | shared
+    enhancedRecognition: false,
+    previewBackend: "shared", // manual nonportable preview; never authorizes downloads
   };
 }
 
@@ -36,6 +38,7 @@ function withDefaults(raw) {
   return {
     ...d,
     ...raw,
+    enhancedRecognition: raw.enhancedRecognition === true,
     llm: { ...d.llm, provider: raw.llm?.apiKey ? "compatible" : "default", ...raw.llm },
   };
 }
@@ -67,7 +70,7 @@ function writeSettings(partial) {
 // Settings that only take effect at backend startup (changing them requires a
 // backend restart). Changing anything else (audio source, languages, runtime
 // profile, vocabulary) is applied live over the WebSocket and never restarts.
-const STARTUP_KEYS = ["backendPort", "llm", "whisperSize", "whisperDevice", "previewBackend"];
+const STARTUP_KEYS = ["backendPort", "llm", "whisperSize", "whisperDevice", "previewBackend", "enhancedRecognition"];
 
 function startupSignature(settings) {
   const s = withDefaults(settings);
@@ -77,13 +80,22 @@ function startupSignature(settings) {
     whisperSize: s.whisperSize,
     whisperDevice: s.whisperDevice,
     previewBackend: s.previewBackend,
+    enhancedRecognition: s.enhancedRecognition,
   });
+}
+
+function enhancedModelDir() {
+  return path.join(app.getPath("userData"), "models", "qwen3");
+}
+
+function hasEnhancedResources() {
+  return os.availableParallelism() >= 8 && os.freemem() >= 4 * 1024 ** 3;
 }
 
 // Map settings -> MEETINGBRO_* env vars passed to the spawned backend.
 // Empty values are omitted so they don't clobber a value the user set in .env
 // (relevant only for the terminal path; the GUI path always passes the JSON).
-function settingsToEnv(settings) {
+function settingsToEnv(settings, verifiedModelDir) {
   const s = withDefaults(settings);
   const env = {};
   env.MEETINGBRO_PORT = String(s.backendPort || 8765);
@@ -104,17 +116,24 @@ function settingsToEnv(settings) {
   if (s.whisperSize) env.MEETINGBRO_WHISPER_SIZE = s.whisperSize; // backend treats "auto" as recommended
   if (s.whisperDevice) env.MEETINGBRO_WHISPER_DEVICE = s.whisperDevice;
 
-  if (s.previewBackend === "qwen3") {
+  if (s.enhancedRecognition && verifiedModelDir && hasEnhancedResources()) {
+    env.MEETINGBRO_PREVIEW_ASR_BACKEND = "qwen3";
+    env.MEETINGBRO_PREVIEW_QWEN3_MODEL_DIR = verifiedModelDir;
+    env.MEETINGBRO_PREVIEW_QWEN3_PROVIDER = "cpu";
+    env.MEETINGBRO_PREVIEW_FALLBACK_ON_ERROR = "1";
+  } else if (!s.enhancedRecognition && !app.isPackaged && s.previewBackend === "qwen3") {
     env.MEETINGBRO_PREVIEW_ASR_BACKEND = "qwen3";
   } else {
     // "shared" reuses the formal model for previews (no separate preview model).
-    env.MEETINGBRO_PREVIEW_ASR_BACKEND = "";
+    env.MEETINGBRO_PREVIEW_ASR_BACKEND = "shared";
     env.MEETINGBRO_PREVIEW_WHISPER_SIZE = "shared";
   }
   return env;
 }
 
 module.exports = {
+  enhancedModelDir,
+  hasEnhancedResources,
   settingsPath,
   defaultSettings,
   readSettings,

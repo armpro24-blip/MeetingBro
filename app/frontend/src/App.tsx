@@ -1159,7 +1159,7 @@ export default function App() {
           onOpenLog={backend.openLog}
         />
       )}
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} sessionActive={sessionEnabled} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} sessionActive={sessionEnabled} backendReady={backend.isReady} />
       <HistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} currentMeetingId={meetingId} />
       <header className="app-header">
         <div className="brand-block">

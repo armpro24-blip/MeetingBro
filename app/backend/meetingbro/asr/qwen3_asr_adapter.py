@@ -15,6 +15,7 @@ import logging
 import re
 from collections import Counter
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 import numpy as np
@@ -231,12 +232,15 @@ class Qwen3ASRAdapter(ASRAdapter):
         # Fail fast at construction time so the error surfaces before the
         # server is fully up, not on the first preview decode.
         try:
-            import sherpa_onnx as _so  # noqa: F401
+            import sherpa_onnx
         except ImportError as exc:
             raise RuntimeError(
                 "MEETINGBRO_PREVIEW_ASR_BACKEND=qwen3 requires sherpa-onnx. "
                 "Install it with: pip install sherpa-onnx"
             ) from exc
+
+        if not hasattr(sherpa_onnx.OfflineRecognizer, "from_qwen3_asr"):
+            raise RuntimeError("Installed sherpa-onnx lacks Qwen3-ASR support")
 
         model_dir = Path(model_dir).expanduser().resolve()
         if not model_dir.is_dir():
@@ -247,16 +251,18 @@ class Qwen3ASRAdapter(ASRAdapter):
             )
 
         conv_frontend = model_dir / "conv_frontend.onnx"
-        if not conv_frontend.is_file():
+        if not conv_frontend.is_file() or not conv_frontend.stat().st_size:
             raise RuntimeError(f"Missing conv_frontend.onnx under {model_dir}")
 
         tokenizer_dir = model_dir / "tokenizer"
-        if not tokenizer_dir.is_dir():
-            raise RuntimeError(f"Missing tokenizer/ directory under {model_dir}")
+        for name in ("vocab.json", "merges.txt"):
+            path = tokenizer_dir / name
+            if not path.is_file() or not path.stat().st_size:
+                raise RuntimeError(f"Missing tokenizer/{name} under {model_dir}")
 
         def _pick(candidates: list[Path], label: str) -> Path:
             for cand in candidates:
-                if cand.is_file():
+                if cand.is_file() and cand.stat().st_size:
                     return cand
             raise RuntimeError(
                 f"Could not find {label} under {model_dir}. Tried: "
@@ -282,6 +288,7 @@ class Qwen3ASRAdapter(ASRAdapter):
         self._max_new_tokens = max_new_tokens
         self._filter_language_script = filter_language_script
         self._suppress_fillers = suppress_fillers
+        self._recognizer_lock = Lock()
         self._recognizer = None  # lazy – created on first transcribe call
 
         logger.info(
@@ -299,7 +306,9 @@ class Qwen3ASRAdapter(ASRAdapter):
     # ------------------------------------------------------------------
 
     def _ensure_recognizer(self):
-        if self._recognizer is None:
+        with self._recognizer_lock:
+            if self._recognizer is not None:
+                return self._recognizer
             import sherpa_onnx
 
             logger.info(

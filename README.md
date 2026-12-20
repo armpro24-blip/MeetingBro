@@ -16,6 +16,8 @@ https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
 
 **Windows:** Extract the ZIP, open `MeetingBro.exe` and choose **Download**. The launcher is unsigned. First use downloads about 1.1 GB and needs 4 GB of free space. Then choose **Try sample** to transcribe audio offline without an API key.
 
+**Optional live captions:** Between meetings, choose **Settings → Enable enhanced recognition**. The Windows portable app checks for at least 8 logical CPUs and 4 GiB of free RAM before downloading the [Qwen3 preview model](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25) (987 MB). Qwen3 supplies live captions. Whisper still produces the transcript. On a constrained computer the app can use Whisper alone. Turning the option off keeps the verified model for offline reuse.
+
 **Friday or Monday?** Open `MeetingBro.html` in your browser and search for `Montag`. The two hits show who proposed the change and who agreed. Choose **Copy quote** to keep the original words, speaker and timestamp.
 
 <a href="https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html">
@@ -73,7 +75,7 @@ The demo uses a fictional transcript and prepared translations. It needs no inst
 - **MeetingBro has three runtime modes**: `Summary only` for weaker devices, `Balanced` for most laptops/desktops, and `Performance` for stronger machines that can trade more compute for more aggressive realtime behavior.
 - **Speech language is separate from runtime mode.** Set `Speech = Auto` for mixed-language meetings; set a specific speech language when the meeting stays in one language and you want tighter recognition.
 - **Fast live captions work out of the box.** On capable machines the `whisper-streaming` preview lane shows captions in ~1.5 s (vs several seconds for the full segment) using the Whisper model you already have — no extra download. These live captions trade a little accuracy for speed and are corrected by the main transcript.
-- **The Qwen3 preview model is optional advanced setup** (about 700 MB) and is *not* required for fast captions (streaming covers that). Most users should start without it; it's an alternative preview backend for those who specifically want it.
+- **The Qwen3 preview model is optional** (987 MB) and is *not* required for fast captions (streaming covers that). Most users should start without it; it's an alternative preview backend for those who specifically want it.
 - **On a slower laptop**, choose **Offline only** in Settings. Whisper handles transcription locally. MeetingBro extracts quotes without running a second model.
 
 ---
@@ -275,7 +277,7 @@ If `huggingface-cli` is not on your PATH, use:
 python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25', local_dir='models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25')"
 ```
 
-The model is about 700 MB and downloads once.
+The model is about 987 MB and downloads once.
 
 If you do not want the extra preview model, skip this step — fast live captions still work via the default `whisper-streaming` lane (no download). To pin the preview backend explicitly, set one of these in your `.env`:
 

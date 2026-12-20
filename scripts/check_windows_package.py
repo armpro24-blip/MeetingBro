@@ -5,7 +5,6 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -39,7 +38,7 @@ const timer = setInterval(async () => {
 """
 
 
-def check(source: Path) -> None:
+def check(source: Path, preview_model: Path | None = None) -> None:
     if (source / "profile").exists():
         raise ValueError("Use a fresh build, not a personal installation")
     with socket.socket() as sock:
@@ -47,6 +46,12 @@ def check(source: Path) -> None:
     root = Path(tempfile.mkdtemp(prefix="MeetingBro smoke "))
     print(f"Test copy: {root}", flush=True)
     shutil.copytree(source, root, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    if preview_model:
+        cache = root / "profile/models/qwen3"
+        (cache / "tokenizer").mkdir(parents=True)
+        for name in ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+                     "tokenizer/merges.txt", "tokenizer/vocab.json", "tokenizer/tokenizer_config.json"):
+            shutil.copyfile(preview_model / name, cache / name)
     launcher = root / "resources/app/electron/main.cjs"
     code = launcher.read_text(encoding="utf-8")
     for marker, replacement in [
@@ -61,9 +66,20 @@ def check(source: Path) -> None:
     for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
         env[key] = str(root)
     env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
-    for phase in ("sample", "reopen"):
+    phases = ("enable", "sample", "reopen", "disable", "shared") if preview_model else ("sample", "reopen")
+    for phase in phases:
         result = root / (phase + ".txt")
         call = f"({replay})({json.dumps(phase == 'reopen')})"
+        if preview_model:
+            if phase in ("enable", "disable"):
+                enabled = json.dumps(phase == "enable")
+                call = (f"window.meetingbro.setEnhancedRecognition({enabled})"
+                        f".then(s => s.enhancedRecognition === {enabled})")
+            else:
+                expected = "shared" if phase == "shared" else "qwen3"
+                check_backend = ("""fetch("http://127.0.0.1:8765/config").then(r => r.json())"""
+                                 f".then(c => c.preview_backend === '{expected}')")
+                call = check_backend if phase == "shared" else f"{check_backend}.then(ok => ok && {call})"
         launcher.write_text(code.replace("REPLAY_CALL", json.dumps(call)).replace(
             "writeFileSync(RESULT,", f"writeFileSync({json.dumps(result.name)},"), encoding="utf-8")
         subprocess.run(
@@ -77,6 +93,8 @@ def check(source: Path) -> None:
     if not any("Synthetic correction" in p.read_text(encoding="utf-8") for p in exports.rglob("*.md")):
         raise RuntimeError("Missing corrected transcript in export")
     log = (root / "profile/logs/backend.log").read_text(encoding="utf-8")
+    if preview_model and "Qwen3 preview ASR prewarm completed" not in log:
+        raise RuntimeError("Missing Qwen3 prewarm evidence")
     for expected in ("127.0.0.1:8765", "whisper_device=cpu", "compute=int8", str(root / "resources/small")):
         if expected not in log:
             raise RuntimeError(f"Missing log evidence: {expected}")
@@ -84,4 +102,10 @@ def check(source: Path) -> None:
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve())
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("desktop", type=Path)
+    parser.add_argument("--preview-model", type=Path, help="Preload a verified model for the offline toggle test")
+    args = parser.parse_args()
+    check(args.desktop.resolve(), args.preview_model)

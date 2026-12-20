@@ -19,6 +19,7 @@ if (!isDev) {
 
 let mainWindow = null;
 let supervisor = null;
+let changingRecognition = false;
 let sessionActive = false; // renderer reports this so we don't restart mid-recording
 
 function broadcastBackendStatus(info) {
@@ -27,12 +28,50 @@ function broadcastBackendStatus(info) {
   }
 }
 
+async function launchOptions(settings) {
+  let verifiedModelDir;
+  if (settings.enhancedRecognition && settingsStore.hasEnhancedResources()) {
+    const dir = settingsStore.enhancedModelDir();
+    try {
+      if (await require("./enhanced-model.cjs").valid(dir)) verifiedModelDir = dir;
+    } catch {
+      console.warn("Cannot verify Qwen3 model. Using shared Whisper.");
+    }
+  }
+  return { env: settingsStore.settingsToEnv(settings, verifiedModelDir), port: settings.backendPort };
+}
+
 async function startBackend() {
-  const settings = settingsStore.readSettings();
-  await supervisor.start({
-    env: settingsStore.settingsToEnv(settings),
-    port: settings.backendPort,
-  });
+  await supervisor.start(await launchOptions(settingsStore.readSettings()));
+}
+
+function checkRecognitionChange() {
+  if (sessionActive) throw new Error("Stop the meeting before changing recognition.");
+  if (supervisor.attached) throw new Error("Close the external backend and relaunch MeetingBro first.");
+  if (supervisor.state !== "ready" || supervisor.quitting) throw new Error("Wait for MeetingBro to be ready.");
+}
+
+async function setEnhancedRecognition(_event, enabled) {
+  if (typeof enabled !== "boolean" || changingRecognition) throw new Error("Invalid or busy recognition request.");
+  checkRecognitionChange();
+  changingRecognition = true;
+  try {
+    let dir;
+    if (enabled) {
+      if (!settingsStore.hasEnhancedResources()) {
+        throw new Error("Enhanced recognition needs 8 logical CPUs and 4 GiB free memory. No download started.");
+      }
+      dir = settingsStore.enhancedModelDir();
+      await require("./enhanced-model.cjs").ensureModel(dir);
+      // A meeting can start while the download is running.
+      checkRecognitionChange();
+    }
+    const saved = settingsStore.writeSettings({ enhancedRecognition: enabled });
+    await supervisor.restart({ env: settingsStore.settingsToEnv(saved, dir), port: saved.backendPort });
+    return saved;
+  } finally {
+    changingRecognition = false;
+  }
 }
 
 function guardRenderer(contents, index) {
@@ -132,20 +171,25 @@ app.whenReady().then(() => {
   });
 
   // ── Settings ────────────────────────────────────────────────────────────────
+  ipcMain.handle("meetingbro:set-enhanced-recognition", setEnhancedRecognition);
   ipcMain.handle("meetingbro:get-settings", () => settingsStore.readSettings());
   ipcMain.handle("meetingbro:save-settings", async (_event, partial) => {
+    if (changingRecognition) throw new Error("Wait for recognition setup to finish.");
     const current = settingsStore.readSettings();
     if (sessionActive && partial?.llm && JSON.stringify(current.llm) !== JSON.stringify(partial.llm)) {
       throw new Error("Stop the meeting before changing AI settings.");
     }
     const before = settingsStore.startupSignature(current);
-    const saved = settingsStore.writeSettings(partial || {});
+    const saved = settingsStore.writeSettings({ ...partial, enhancedRecognition: current.enhancedRecognition });
     const after = settingsStore.startupSignature(saved);
     const startupChanged = before !== after;
     let restarted = false;
     if (startupChanged && !sessionActive) {
-      await supervisor.restart({ env: settingsStore.settingsToEnv(saved), port: saved.backendPort });
-      restarted = true;
+      const options = await launchOptions(saved);
+      if (!sessionActive) {
+        await supervisor.restart(options);
+        restarted = true;
+      }
     }
     return { settings: saved, startupChanged, restarted, backend: supervisor.info() };
   });
