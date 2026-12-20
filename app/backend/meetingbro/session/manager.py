@@ -2300,7 +2300,9 @@ class SessionManager:
                         self._resolve_pre_vad_trailing_silence_seconds()
                     )
                     vad_chunks = pre_vad.push(prepared_chunk)
-                    if vad_chunks:
+                    # An empty push can mean VAD is still buffering detected speech.
+                    # Rescuing it would send the same audio to formal ASR twice.
+                    if vad_chunks or pre_vad.has_pending_speech:
                         clear_weak_rescue_buffer()
                     else:
                         await maybe_rescue_weak_speech(
