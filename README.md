@@ -14,8 +14,8 @@ MeetingBro transcribes computer audio or your microphone locally with Whisper. F
 
 <a href="https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html">
   <picture>
-    <source media="(max-width: 640px)" srcset="docs/meeting-search-mobile.png">
-    <img src="docs/meeting-search.png" alt="Searching for Montag finds Lin’s Chinese proposal and Maya’s English confirmation with German translations" width="100%">
+    <source media="(max-width: 1024px)" srcset="docs/meeting-search-mobile.png">
+    <img src="docs/meeting-search.png" alt="Searching for Montag finds Lin’s Chinese proposal and Maya’s English confirmation with German translations">
   </picture>
 </a>
 

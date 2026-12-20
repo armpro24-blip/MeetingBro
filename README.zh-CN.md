@@ -14,8 +14,8 @@ MeetingBro 用 Whisper 在本机转写电脑声音或麦克风输入，支持中
 
 <a href="https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html">
   <picture>
-    <source media="(max-width: 640px)" srcset="docs/meeting-search-mobile.png">
-    <img src="docs/meeting-search.png" alt="用德语 Montag 搜到 Lin 的中文提议和 Maya 的英文确认，均附德语译文" width="100%">
+    <source media="(max-width: 1024px)" srcset="docs/meeting-search-mobile.png">
+    <img src="docs/meeting-search.png" alt="用德语 Montag 搜到 Lin 的中文提议和 Maya 的英文确认，均附德语译文">
   </picture>
 </a>
 
