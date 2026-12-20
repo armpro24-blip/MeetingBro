@@ -8,7 +8,11 @@
 
 MeetingBro 用 Whisper 在本机转写电脑声音或麦克风输入，支持中、英、德三语。无论是 Zoom、Teams、Meet 还是面对面交谈，都能边听边看字幕。摘要可以在本地生成，也可以接入云端模型。
 
-**[下载免安装离线演示](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [观看桌面端视频](https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7) · [安装桌面端](#快速启动)
+**20 秒看懂 MeetingBro 桌面端**
+
+https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
+
+**[下载免安装离线演示](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [安装桌面端](#快速启动)
 
 **到底周五还是周一发布？** 用浏览器打开 `MeetingBro.html`，搜索德语 `Montag`（周一），就能找到谁用中文提议改期、谁用英语确认。点 **Copy quote**，复制带时间和发言人的原话。
 

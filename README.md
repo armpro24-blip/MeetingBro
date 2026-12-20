@@ -8,7 +8,11 @@
 
 MeetingBro transcribes computer audio or your microphone locally with Whisper. Follow English, Chinese and German conversations in Zoom, Teams, Meet or in person. Use local summaries or connect a cloud provider.
 
-**[Download the offline demo](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [Watch the desktop app](https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7) · [Install on Windows, macOS or Linux](#quick-start)
+**Watch MeetingBro in action (20 seconds)**
+
+https://github.com/user-attachments/assets/54111a42-2e80-416f-9ee5-1402a68e3cd7
+
+**[Download the offline demo](https://github.com/armpro24-blip/MeetingBro/releases/download/demo-v1/MeetingBro.html)** · [Install on Windows, macOS or Linux](#quick-start)
 
 **Friday or Monday?** Open `MeetingBro.html` in your browser and search for `Montag`. The two hits show who proposed the change and who agreed. Choose **Copy quote** to keep the original words, speaker and timestamp.
 
