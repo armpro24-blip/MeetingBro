@@ -10,6 +10,19 @@ from meetingbro.session.manager import SessionConfig, SessionManager
 
 
 class RetryTests(IsolatedAsyncioTestCase):
+    def test_preview_does_not_condition_formal_transcription(self):
+        config = SessionConfig(
+            None, Mock(), None, None, Mock(),
+            preview_asr=Mock(), fast_preview_enabled=True, preview_asr_backend_name="qwen3",
+        )
+        manager = SessionManager(config)
+        self.addCleanup(manager._shutdown_executors)
+        self.assertTrue(manager._has_dedicated_preview_asr())
+        manager._state.fast_preview_segment = SimpleNamespace(text="Unconfirmed caption")
+        self.assertIsNone(manager._build_whisper_prompt())
+        config.vocabulary_hint = "Acme, Berlin"
+        self.assertEqual(manager._build_whisper_prompt(), "Glossary: Acme, Berlin.")
+
     async def test_only_matching_encodings_are_reused_within_one_window(self):
         encoded = []
         beams = []
