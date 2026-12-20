@@ -1491,6 +1491,7 @@ class SessionManager:
         loop = asyncio.get_running_loop()
         while not self._stopped.is_set():
             source = self._cfg.audio_source
+            source_name = self._cfg.audio_source_name
             source_generation = self._audio_source_generation
             # Accumulation buffer: collect small audio chunks until we have enough
             # for a quality ASR pass, reducing latency vs the old 3s monolithic chunks.
@@ -2460,6 +2461,10 @@ class SessionManager:
 
                 await self._emit_memory(force=True)
                 await self._emit_final()
+                if source_generation != self._audio_source_generation and "sample" in (
+                    source_name, self._cfg.audio_source_name
+                ):
+                    continue
                 break
             except Exception as exc:
                 if "reader_task" in locals() and not reader_task.done():
@@ -2486,6 +2491,11 @@ class SessionManager:
                     ErrorPayload(code="session_loop", message=str(exc)),
                 )
                 break
+
+        # The desktop closes the sample socket on this event, after the last snapshots.
+        if self._cfg.audio_source_name == "sample" and not self._stopped.is_set():
+            await self._emit("session_state", self._session_state_payload(state="ended"))
+            self._stopped.set()
 
     def _update_resource_pressure(self) -> str:
         rtf = self._state.asr_realtime_factor or 0.0

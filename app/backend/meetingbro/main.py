@@ -1267,7 +1267,10 @@ async def session_ws(
                 chunk_changed = abs(next_chunk_seconds - manager._cfg.audio_chunk_seconds) > 1e-6
                 device_changed = next_audio_device != audio_device or next_loopback_device != loopback_device
                 effective_source = next_source or source
-                if effective_source and (next_source != source or device_changed or (profile_changed and chunk_changed)):
+                # The clip has its own chunk size and no devices. Rebuilding it rewinds playback.
+                if effective_source and not (source == effective_source == "sample") and (
+                    next_source != source or device_changed or (profile_changed and chunk_changed)
+                ):
                     try:
                         next_audio_source = _build_audio_source(
                             effective_source,

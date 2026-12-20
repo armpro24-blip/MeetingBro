@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { TranscriptSearch } from "./TranscriptSearch";
 import {
   deleteMeeting,
   exportMeetingById,
@@ -68,44 +69,66 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const listRequest = useRef(0);
+  const selection = useRef<{ id: string } | null>(null);
 
   const loadList = useCallback(() => {
+    const request = ++listRequest.current;
     setListError(null);
     fetchMeetings()
-      .then(setMeetings)
+      .then((items) => {
+        if (request === listRequest.current) setMeetings(items);
+      })
       .catch((err) => {
+        if (request !== listRequest.current) return;
         setMeetings([]);
         setListError((err as Error).message);
       });
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    setMeetings(null);
     setSelectedId(null);
     setDetail(null);
     setActionNote(null);
     loadList();
+    return () => {
+      selection.current = null;
+      listRequest.current++;
+    };
   }, [open, loadList]);
 
   const openDetail = useCallback((id: string) => {
+    // Identity also distinguishes repeat selections of the same meeting.
+    const request = { id };
+    selection.current = request;
     setSelectedId(id);
     setDetail(null);
     setActionNote(null);
     setDetailLoading(true);
     Promise.all([fetchMeetingTranscript(id), fetchMeetingSummaries(id), fetchMeetingNotes(id)])
-      .then(([transcript, summaries, notes]) => setDetail({ transcript, summaries, notes }))
-      .catch((err) => setActionNote(`Could not load meeting: ${(err as Error).message}`))
-      .finally(() => setDetailLoading(false));
+      .then(([transcript, summaries, notes]) => {
+        if (selection.current !== request) return;
+        setDetail({ transcript, summaries, notes });
+        setDetailLoading(false);
+      })
+      .catch((err) => {
+        if (selection.current !== request) return;
+        setActionNote(`Could not load meeting: ${(err as Error).message}`);
+        setDetailLoading(false);
+      });
   }, []);
 
   const onExport = useCallback(async (id: string) => {
+    const request = selection.current;
     setBusy(true);
     setActionNote(null);
     try {
       const result = await exportMeetingById(id);
-      setActionNote(`Exported to ${result.export_dir}`);
+      if (selection.current === request) setActionNote(`Exported to ${result.export_dir}`);
     } catch (err) {
-      setActionNote(`Export failed: ${(err as Error).message}`);
+      if (selection.current === request) setActionNote(`Export failed: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -120,18 +143,19 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
       setActionNote(null);
       try {
         await deleteMeeting(id);
-        if (selectedId === id) {
+        if (selection.current?.id === id) {
+          selection.current = null;
           setSelectedId(null);
           setDetail(null);
         }
         loadList();
       } catch (err) {
-        setActionNote(`Delete failed: ${(err as Error).message}`);
+        if (selection.current?.id === id) setActionNote(`Delete failed: ${(err as Error).message}`);
       } finally {
         setBusy(false);
       }
     },
-    [selectedId, loadList],
+    [loadList],
   );
 
   if (!open) return null;
@@ -161,6 +185,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   key={m.id}
                   type="button"
                   className={`history__item${selectedId === m.id ? " selected" : ""}`}
+                  aria-pressed={selectedId === m.id}
                   onClick={() => openDetail(m.id)}
                 >
                   <span className="history__item-title">{m.title || "(no transcript yet)"}</span>
@@ -175,7 +200,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
               );
             })}
           </div>
-          <div className="history__detail">
+          <div className="history__detail" key={selectedId}>
             {selectedId === null && <p className="history__empty">Select a meeting to view its transcript and summary.</p>}
             {selectedId !== null && detailLoading && <p className="history__empty">Loading meeting…</p>}
             {selectedId !== null && !detailLoading && detail && (
@@ -184,6 +209,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   <button type="button" onClick={() => onExport(selectedId)} disabled={busy}>Export</button>
                   <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy}>Delete</button>
                 </div>
+                <TranscriptSearch key={selectedId} segments={detail.transcript} />
                 {overview && (
                   <section className="history__section">
                     <h3>Summary</h3>
@@ -198,16 +224,6 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                     </ul>
                   </section>
                 )}
-                <section className="history__section">
-                  <h3>Transcript</h3>
-                  {detail.transcript.length === 0 ? (
-                    <p className="history__empty">No transcript for this meeting.</p>
-                  ) : (
-                    <div className="history__transcript">
-                      {detail.transcript.map((seg) => <p key={seg.id}>{seg.text}</p>)}
-                    </div>
-                  )}
-                </section>
               </>
             )}
           </div>

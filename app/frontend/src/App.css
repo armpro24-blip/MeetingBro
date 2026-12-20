@@ -1813,27 +1813,34 @@ html, body, #root {
 }
 
 .modal--history {
-  width: min(900px, 100%);
+  width: min(1100px, 100%);
+  height: min(800px, 88vh);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
 }
 
-.history__body {
+.modal__body.history__body {
   flex-direction: row;
   gap: 18px;
-  min-height: 340px;
+  flex: 1;
+  min-height: 0;
 }
 
 .history__list {
-  flex: 0 0 280px;
+  flex: 0 0 min(280px, 32%);
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 60vh;
   overflow-y: auto;
   border-right: 1px solid var(--border);
   padding-right: 14px;
 }
 
 .history__item {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1870,7 +1877,6 @@ html, body, #root {
 
 .history__detail {
   flex: 1 1 auto;
-  max-height: 60vh;
   overflow-y: auto;
   min-width: 0;
 }
@@ -1902,10 +1908,10 @@ html, body, #root {
 }
 
 .history__section {
-  margin-bottom: 18px;
+  margin-top: 18px;
 }
 
-.history__section h3 {
+.history__section > h3 {
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1927,10 +1933,19 @@ html, body, #root {
   line-height: 1.5;
 }
 
-.history__transcript p {
-  margin: 0 0 6px;
-  font-size: 13px;
-  line-height: 1.5;
+@media (max-width: 740px) {
+  .modal__body.history__body {
+    flex-direction: column;
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .history__list {
+    flex-basis: 25%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0 0 8px;
+  }
 }
 
 .history__empty {

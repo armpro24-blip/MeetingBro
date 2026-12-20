@@ -9,6 +9,7 @@
     "dev:electron": "wait-on tcp:5173 && electron .",
     "dev": "concurrently -k -n vite,electron -c blue,magenta \"npm:dev:vite\" \"npm:dev:electron\"",
     "build": "tsc -b && vite build",
+    "build:demo": "node build-demo.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --emitDeclarationOnly"
   },
