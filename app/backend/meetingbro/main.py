@@ -631,6 +631,12 @@ async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
         try:
             await loop.run_in_executor(None, asr.ensure_loaded)
+            if os.environ.get("MEETINGBRO_DESKTOP_TOKEN"):
+                # Keep the first Silero import and inference off the capture loop.
+                import numpy as np
+                from .audio.vad import SileroSpeechDetector
+
+                await asyncio.to_thread(SileroSpeechDetector().detect, np.zeros(1600, dtype=np.float32), 16000)
         except Exception as exc:  # noqa: BLE001 - surface any load/download failure
             app.state.ready_phase = "error"
             app.state.ready_detail = str(exc)

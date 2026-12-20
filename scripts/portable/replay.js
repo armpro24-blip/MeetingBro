@@ -13,7 +13,7 @@ async function replay(reopen) {
       let segments = 0, notes = false;
       ws.onmessage = ({ data }) => {
         const { type, payload } = JSON.parse(data);
-        if (type === "error") reject(Error("Sample failed"));
+        if (type === "error") reject(Error("Sample failed: " + payload.code));
         if (type === "transcript_segment") segments++;
         if (type === "summary_snapshot" && payload.summary_type === "final_summary")
           notes = Boolean(payload.content.trim());
