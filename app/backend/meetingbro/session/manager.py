@@ -315,6 +315,7 @@ class SessionManager:
         self._pause_gate.set()
         self._task: Optional[asyncio.Task[None]] = None
         self._watchdog_task: Optional[asyncio.Task[None]] = None
+        self._last_summary_inputs: dict[SummaryType, tuple] = {}
         self._summary_tasks: set[asyncio.Task[None]] = set()
         self._translation_tasks: set[asyncio.Task[None]] = set()
         self._translation_task_order: list[asyncio.Task[None]] = []
@@ -3568,9 +3569,12 @@ class SessionManager:
             lines.append("Recent temporary preview hints in this window: none")
         return "\n".join(lines)
 
-    async def _maybe_emit_llm_error(self) -> None:
+    async def _maybe_emit_llm_error(self, previous_fallback: object) -> None:
         """Surface a silent LLM fallback to the UI, once per distinct error."""
         last_error = getattr(self._cfg.summarizer, "last_error", None)
+        fallback = getattr(self._cfg.summarizer, "last_fallback", None)
+        if fallback is not previous_fallback and isinstance(fallback, RuntimeError):
+            last_error = str(fallback)
         if last_error == self._last_summary_error_emitted:
             return
         self._last_summary_error_emitted = last_error
@@ -3581,7 +3585,7 @@ class SessionManager:
                     code="llm_unavailable",
                     message=(
                         "AI summaries fell back to offline mode "
-                        f"(LLM error: {last_error}). Open Settings to check your API key."
+                        f"(LLM error: {last_error}). Check your provider in Settings."
                     ),
                 ),
             )
@@ -3612,6 +3616,7 @@ class SessionManager:
         time_start: float,
         time_end: float,
         previous_summary: Optional[str] = None,
+        force: bool = False,
     ) -> Optional[SummarySnapshot]:
         if not segments:
             return None
@@ -3622,18 +3627,36 @@ class SessionManager:
             "final_summary",
             "refined_transcript",
         } else "rolling_summary"
+        language = self._cfg.summary_language
+        vocabulary = self._cfg.vocabulary_hint
+        summarizer = self._cfg.summarizer
+        inputs = None
+        if summary_type in {"cumulative_meeting_summary", "refined_transcript"}:
+            # Equal durations/counts can hide replaced drafts, new hints or memory.
+            inputs = (
+                language, vocabulary, previous_summary, time_start, time_end,
+                tuple(
+                    (s.id, s.start_time, s.end_time, s.speaker_id, s.text, s.original_language)
+                    for s in segments
+                ),
+            )
+            if not force and self._last_summary_inputs.get(summary_type) == inputs:
+                return None
+            self._last_summary_inputs.pop(summary_type, None)
+
+        fallback = getattr(summarizer, "last_fallback", None)
         loop = asyncio.get_running_loop()
         content = await loop.run_in_executor(
             self._summary_executor,
-            lambda: self._cfg.summarizer.summarize(
+            lambda: summarizer.summarize(
                 segments,
                 kind=kind,  # type: ignore[arg-type]
-                language=self._cfg.summary_language,
+                language=language,
                 previous_summary=previous_summary,
-                vocabulary=self._cfg.vocabulary_hint,
+                vocabulary=vocabulary,
             ),
         )
-        await self._maybe_emit_llm_error()
+        await self._maybe_emit_llm_error(fallback)
         if not content:
             return None
         snap = SummarySnapshot(
@@ -3642,7 +3665,7 @@ class SessionManager:
             summary_type=summary_type,
             time_start=time_start,
             time_end=time_end,
-            language=self._cfg.summary_language,
+            language=language,
             content=content,
             source_segment_ids=[s.id for s in segments],
             is_latest=True,
@@ -3650,6 +3673,12 @@ class SessionManager:
         )
         self._cfg.storage.insert_snapshot(snap)
         await self._emit("summary_snapshot", snap)
+        if (
+            inputs is not None
+            and not getattr(summarizer, "last_error", None)
+            and getattr(summarizer, "last_fallback", None) is fallback
+        ):
+            self._last_summary_inputs[summary_type] = inputs
         return snap
 
     async def _maybe_emit_rolling(self) -> None:
@@ -3764,6 +3793,7 @@ class SessionManager:
         try:
             snap = await self._build_and_emit_snapshot(
                 summary_type="cumulative_meeting_summary",
+                force=force,
                 segments=context_segments,
                 time_start=0.0,
                 time_end=end,
@@ -3800,6 +3830,7 @@ class SessionManager:
         try:
             snap = await self._build_and_emit_snapshot(
                 summary_type="refined_transcript",
+                force=force,
                 segments=context_segments,
                 time_start=start,
                 time_end=end,

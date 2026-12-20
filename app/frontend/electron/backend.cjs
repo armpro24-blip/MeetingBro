@@ -17,6 +17,30 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function portableEnv(settings) {
+  const profile = app.getPath("userData");
+  const env = {};
+  for (const key of ["SystemRoot", "WINDIR", "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return {
+    ...env,
+    ...settings,
+    PATH: path.join(process.env.SystemRoot, "System32"),
+    USERPROFILE: profile,
+    APPDATA: profile,
+    LOCALAPPDATA: profile,
+    HF_HOME: path.join(profile, "hf"),
+    HF_HUB_OFFLINE: "1",
+    MEETINGBRO_DB: path.join(profile, "meetingbro.db"),
+    MEETINGBRO_EXPORT_ROOT: path.join(profile, "exports"),
+    MEETINGBRO_HOST: "127.0.0.1",
+    MEETINGBRO_WHISPER_SIZE: path.join(process.resourcesPath, "small"),
+    MEETINGBRO_WHISPER_DEVICE: "cpu",
+    MEETINGBRO_WHISPER_COMPUTE_TYPE: "int8",
+  };
+}
+
 class BackendSupervisor {
   constructor({ onStatus } = {}) {
     this.onStatus = typeof onStatus === "function" ? onStatus : () => {};
@@ -63,6 +87,12 @@ class BackendSupervisor {
 
   // Resolve repo paths relative to this file (app/frontend/electron/).
   _resolvePaths() {
+    if (app.isPackaged) {
+      return {
+        backendDir: path.join(process.resourcesPath, "app", "backend"),
+        venvPython: path.join(process.resourcesPath, "runtime", "python.exe"),
+      };
+    }
     const repoRoot = path.resolve(__dirname, "..", "..", "..");
     const backendDir = path.join(repoRoot, "app", "backend");
     const venvPython =
@@ -87,8 +117,8 @@ class BackendSupervisor {
         "print('deps_ok' if importlib.util.find_spec('fastapi') else 'deps_missing')";
       execFile(
         venvPython,
-        ["-c", probe],
-        { cwd: backendDir, timeout: 15000, windowsHide: true },
+        [...(app.isPackaged ? ["-I", "-B"] : []), "-c", probe],
+        { cwd: backendDir, timeout: 15000, windowsHide: true, env: app.isPackaged ? portableEnv({}) : process.env },
         (err, stdout) => {
           if (err) {
             resolve({
@@ -140,7 +170,7 @@ class BackendSupervisor {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${this.httpBase()}/health`, { signal: controller.signal });
+      const res = await fetch(`${this.httpBase()}/health`, { signal: controller.signal, redirect: "error" });
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -164,6 +194,11 @@ class BackendSupervisor {
     // scripts/start.ps1), attach to it instead of spawning a duplicate.
     const existing = await this._probeHealth(1000);
     if (existing) {
+      // An attached server ignores our explicit local-only provider settings.
+      if (app.isPackaged || ["offline", "ollama"].includes(env.MEETINGBRO_LLM_PROVIDER)) {
+        this._emit("failed", `Port ${this.port} is busy. Close the other backend and retry.`);
+        return;
+      }
       this.attached = true;
       this._appendLog(`[backend] attaching to existing backend on port ${this.port}`);
       this._emit("starting", "Found a backend already running.");
@@ -172,6 +207,10 @@ class BackendSupervisor {
     }
 
     const { backendDir, venvPython } = this._resolvePaths();
+    if (app.isPackaged && [backendDir, process.resourcesPath].some(dir => fs.existsSync(path.join(dir, ".env")))) {
+      this._emit("failed", "Unexpected .env file in the portable installation. Use a clean copy.");
+      return;
+    }
     if (!fs.existsSync(venvPython)) {
       this._emit(
         "failed",
@@ -194,9 +233,10 @@ class BackendSupervisor {
     this._appendLog(`[backend] spawning ${venvPython} -m meetingbro.main (port ${this.port})`);
 
     try {
-      this.child = spawn(venvPython, ["-m", "meetingbro.main"], {
+      const args = app.isPackaged ? ["-E", "-s", "-B", "-X", "utf8"] : [];
+      this.child = spawn(venvPython, [...args, "-m", "meetingbro.main"], {
         cwd: backendDir,
-        env: { ...process.env, ...env, MEETINGBRO_PORT: String(this.port) },
+        env: app.isPackaged ? portableEnv(env) : { ...process.env, ...env, MEETINGBRO_PORT: String(this.port) },
         windowsHide: true,
       });
     } catch (err) {

@@ -105,8 +105,16 @@ export async function deleteMeeting(id: string): Promise<void> {
   if (!res.ok) throw new Error(`delete ${res.status}`);
 }
 
-export async function testLlm(input: { api_key: string; base_url?: string; model?: string }): Promise<TestLlmResult> {
+export async function discoverOllama(): Promise<{ models: string[]; error?: string }> {
+  const res = await fetch(`${httpBase()}/config/ollama-models`, { redirect: "error", cache: "no-store" });
+  if (!res.ok) throw new Error("Model discovery failed.");
+  return res.json();
+}
+
+export async function testLlm(input: { api_key: string; base_url?: string; model?: string }
+  | { provider: "ollama"; model: string }): Promise<TestLlmResult> {
   const res = await fetch(`${httpBase()}/config/test-llm`, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),

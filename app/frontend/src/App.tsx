@@ -1608,8 +1608,8 @@ export default function App() {
             {activeTab === "clean" && (
               <SummaryPanel
                 compact
-                title="AI Clean Notes"
-                subtitle="polished conversation record · Whisper + Qwen + LLM"
+                title="Conversation notes"
+                subtitle="Check names and numbers against the transcript"
                 snapshot={refined}
                 history={historyByType.refined_transcript ?? []}
                 sessionStartedAt={sessionStartedAt}

@@ -6,6 +6,14 @@ const settingsStore = require("./settings-store.cjs");
 
 const isDev = !app.isPackaged;
 
+if (!isDev) {
+  const profile = path.join(path.dirname(process.execPath), "profile");
+  require("node:fs").mkdirSync(profile, { recursive: true });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  app.commandLine.appendSwitch("disable-background-networking");
+}
+
 let mainWindow = null;
 let supervisor = null;
 let sessionActive = false; // renderer reports this so we don't restart mid-recording
@@ -96,7 +104,11 @@ app.whenReady().then(() => {
   // ── Settings ────────────────────────────────────────────────────────────────
   ipcMain.handle("meetingbro:get-settings", () => settingsStore.readSettings());
   ipcMain.handle("meetingbro:save-settings", async (_event, partial) => {
-    const before = settingsStore.startupSignature(settingsStore.readSettings());
+    const current = settingsStore.readSettings();
+    if (sessionActive && partial?.llm && JSON.stringify(current.llm) !== JSON.stringify(partial.llm)) {
+      throw new Error("Stop the meeting before changing AI settings.");
+    }
+    const before = settingsStore.startupSignature(current);
     const saved = settingsStore.writeSettings(partial || {});
     const after = settingsStore.startupSignature(saved);
     const startupChanged = before !== after;

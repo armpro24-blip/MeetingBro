@@ -82,6 +82,84 @@ def _bullet_lines(items: list[str], *, fallback: str = "None yet") -> list[str]:
     return [f"- {item}" for item in items if item]
 
 
+_NOTE_HEADINGS = {
+    "en": ("Possible decisions", "Possible follow-ups", "Discussion excerpts"),
+    "de": ("Mögliche Entscheidungen", "Mögliche nächste Schritte", "Gesprächsauszüge"),
+    "zh": ("可能的决策", "可能的跟进事项", "讨论摘录"),
+}
+_NOTE_BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
+_DECISION = re.compile(
+    r"(?:we(?:['’]ve| have)? (?:decided|agreed|approved|chose)|decision:)\s+"
+    r"|(?:wir haben (?:uns )?(?:beschlossen|entschieden|geeinigt)\b|beschluss:)[,: ]+"
+    r"|(?:我们|大家)(?:一致|已经)?(?:决定|同意|确定)|决定[：:]",
+    re.I,
+)
+_FOLLOW_UP = re.compile(
+    r"(?:i|we)(?:['’]ll| will) (?:send|share|prepare|review|check|update|draft|schedule|"
+    r"follow up|take care of|contact|write|finish|test|fix|deliver|call|handle)\b"
+    r"|ich (?:schicke|sende|prüfe|übernehme|kümmere mich|erstelle|aktualisiere)\b"
+    r"|ich werde .*(?:schicken|senden|prüfen|erstellen|übernehmen|vorbereiten|"
+    r"aktualisieren|klären|anrufen|testen|liefern|teilen|schreiben)\b"
+    r"|(?:action item|todo|aufgabe):\s+"
+    r"|我们?(?:负责|(?:来|会|将).{0,16}(?:整理|发|检查|准备|更新|跟进|联系|确认|"
+    r"安排|修复|提交|完成|测试|处理|提供|写|分享|负责))|待办[：:]",
+    re.I,
+)
+_DOUBTFUL = re.compile(
+    r"[?？]|\b(?:no|not|never|if|unless|maybe|might|could|would|should|but|whether|"
+    r"nicht|nie|kein\w*|wenn|falls|vielleicht|aber|doch|ob|würde\w*)\b|n['’]t\b"
+    r"|不|没|未|吗|呢|是否|如果|可能|也许|但是|要是|能否|的话|吧|暂缓|别",
+    re.I,
+)
+_RETRACTION = re.compile(
+    r"\b(?:cancel\w*|retract\w*|revok\w*|scratch that|never mind|forget that|"
+    r"abgesagt|abzusagen|absagen|sagen? .{0,100} ab|stornier\w*|zurückgezogen|doch nicht|"
+    r"vergiss das|actually,? no|on second thought|called off|call off)\b"
+    r"|取消|撤回|作废|算了|不用了|先别|改主意",
+    re.I,
+)
+
+
+def _final_notes(segments: Sequence[TranscriptSegment], language: LanguageCode, limit: int) -> str:
+    # Keep whole quotes and segment times. Never turn first person into an assignee.
+    decisions: list[str] = []
+    actions: list[str] = []
+    discussion: list[str] = []
+    seen: set[str] = set()
+    retracted = False
+    for segment in reversed(segments):
+        for quote in reversed(_NOTE_BREAK.split(segment.text)):
+            quote = quote.strip()
+            if not quote:
+                continue
+            withdrawn = quote.startswith(("?", "？")) or bool(_RETRACTION.search(quote))
+            blocked = retracted or withdrawn
+            retracted = withdrawn
+            key = quote.casefold().rstrip(".。!")
+            if key in seen:
+                continue
+            seen.add(key)
+            group = discussion
+            if (not blocked and segment.quality == "ok" and len(quote) <= 200
+                    and not _DOUBTFUL.search(quote)):
+                if _DECISION.match(quote):
+                    group = decisions
+                elif _FOLLOW_UP.match(quote):
+                    group = actions
+            if len(group) < limit:
+                excerpt = quote if len(quote) <= 200 else quote[:200] + "…"
+                group.append(f"- [{segment.start_time:.1f}-{segment.end_time:.1f}] {excerpt}")
+
+    # Share the sentence budget between signals before filling with context.
+    decision_count = min(len(decisions), max((limit + 1) // 2, limit - len(actions)))
+    actions = actions[:limit - decision_count]
+    groups = (decisions[:decision_count], actions, discussion[:limit - decision_count - len(actions)])
+    return "\n\n".join(
+        "\n".join([f"## {title}", *reversed(items)])
+        for title, items in zip(_NOTE_HEADINGS[language], groups) if items
+    )
+
+
 class HeuristicSummarizer(Summarizer):
     """Transcript-driven extractive summarizer.
 
@@ -111,6 +189,12 @@ class HeuristicSummarizer(Summarizer):
         previous_summary: str | None = None,
         vocabulary: str | None = None,
     ) -> str:
+        if kind == "final_summary":
+            notes = _final_notes(segments, language, self._final)
+            if notes and previous_summary:
+                notes += f"\n(Compressed meeting memory: {previous_summary[:240]})"
+            return notes
+
         if not segments:
             return ""
 
@@ -138,12 +222,9 @@ class HeuristicSummarizer(Summarizer):
         elif kind == "meeting_memory":
             max_s = self._cumulative
             label = "## Topics"
-        elif kind == "cumulative_meeting_summary":
+        else:
             max_s = self._cumulative
             label = "Meeting so far"
-        else:
-            max_s = self._final
-            label = "Meeting recap"
 
         # Guess a language for stopword handling. We use the majority-vote from
         # segments rather than the requested output language, because the
@@ -192,7 +273,7 @@ class HeuristicSummarizer(Summarizer):
                 parts.append(f"- Key terms: {keyword_line}")
             elif kind not in {"cumulative_meeting_summary"}:
                 parts.append(f"Key terms: {keyword_line}")
-        if kind in {"cumulative_meeting_summary", "final_summary"} and previous_summary:
+        if kind == "cumulative_meeting_summary" and previous_summary:
             parts.append(f"(Compressed meeting memory: {previous_summary[:240]})")
         return "\n".join(parts)
 

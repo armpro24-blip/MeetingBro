@@ -19,6 +19,8 @@ export interface BackendInfo {
 }
 
 export interface LlmSettings {
+  provider: "default" | "offline" | "ollama" | "compatible";
+  ollamaModel: string;
   apiKey: string;
   baseUrl: string;
   model: string;

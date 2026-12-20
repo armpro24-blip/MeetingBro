@@ -7,6 +7,7 @@ import re
 from typing import Sequence
 
 from ..llm import OpenAICompatibleClient
+from ..llm.ollama import OllamaClient
 from ..schemas import LanguageCode, TranscriptSegment
 from .base import Summarizer, SummaryKind
 from .heuristic import HeuristicSummarizer
@@ -92,7 +93,7 @@ _LANG_NAMES = {"en": "English", "zh": "Chinese", "de": "German"}
 class LLMSummarizer(Summarizer):
     """LLM-backed summarizer.
 
-    Activated when a supported API key is present in the environment. For
+    Explicit offline/Ollama modes override all cloud keys. Otherwise, for
     LongCat, set ``LONGCAT_API_KEY``; the default endpoint/model are:
     ``https://api.longcat.chat/openai`` and ``LongCat-Flash-Chat``.
 
@@ -102,15 +103,23 @@ class LLMSummarizer(Summarizer):
 
     def __init__(self, *, fallback: Summarizer | None = None) -> None:
         self._fallback = fallback or HeuristicSummarizer()
-        self._anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-        self._openai_key = os.environ.get("OPENAI_API_KEY")
+        mode = os.environ.get("MEETINGBRO_LLM_PROVIDER")
+        self._anthropic_key = os.environ.get("ANTHROPIC_API_KEY") if mode is None else None
+        self._openai_key = os.environ.get("OPENAI_API_KEY") if mode is None else None
         self._anthropic_client = None
         self._openai_client = None
-        self._compatible_client = OpenAICompatibleClient.from_env()
+        self._compatible_client = None
+        if mode == "ollama":
+            self._compatible_client = OllamaClient(os.environ.get("MEETINGBRO_LLM_MODEL", ""))
+        elif mode in (None, "compatible"):
+            self._compatible_client = OpenAICompatibleClient.from_env()
         # Set to the most recent provider error when an LLM call fell back to the
         # heuristic summarizer; None after a successful call. The SessionManager
         # reads this to surface a visible (deduped) warning to the UI.
         self.last_error: str | None = None
+        # A concurrent success can clear last_error before the session sees
+        # a fallback. Change this token on every fallback, never on success.
+        self.last_fallback: object | None = None
 
     def _ensure_client(self):
         if self._compatible_client is not None:
@@ -150,6 +159,7 @@ class LLMSummarizer(Summarizer):
             return ""
         provider = self._ensure_client()
         if provider is None:
+            self.last_fallback = object()
             return self._fallback.summarize(
                 segments,
                 kind=kind,
@@ -217,6 +227,8 @@ class LLMSummarizer(Summarizer):
         except Exception as exc:
             logger.warning("LLM summarization failed, falling back: %s", exc)
             self.last_error = str(exc)
+            # Keep the warning with its token, not the traceback or prompt.
+            self.last_fallback = RuntimeError(str(exc))
             return self._fallback.summarize(
                 segments,
                 kind=kind,

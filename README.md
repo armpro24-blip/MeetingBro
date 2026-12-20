@@ -42,7 +42,7 @@ The demo uses a fictional transcript and prepared translations. It needs no inst
 | **Microphone capture** | Works on Windows, macOS, and Linux (in-person meetings) |
 | **Local or cloud LLM** | Use OpenAI, Groq, Ollama, or any OpenAI-compatible API for summaries |
 
-> **No API key is required to use transcription.** Summaries fall back to local heuristics if no LLM is configured.
+> **Start without an API key.** Choose **Try sample**. When the session ends, review timestamped excerpts for possible decisions and follow-ups. Check the original words before treating a suggestion as an assignment.
 
 ---
 
@@ -68,7 +68,7 @@ The demo uses a fictional transcript and prepared translations. It needs no inst
 - **Speech language is separate from runtime mode.** Set `Speech = Auto` for mixed-language meetings; set a specific speech language when the meeting stays in one language and you want tighter recognition.
 - **Fast live captions work out of the box.** On capable machines the `whisper-streaming` preview lane shows captions in ~1.5 s (vs several seconds for the full segment) using the Whisper model you already have — no extra download. These live captions trade a little accuracy for speed and are corrected by the main transcript.
 - **The Qwen3 preview model is optional advanced setup** (about 700 MB) and is *not* required for fast captions (streaming covers that). Most users should start without it; it's an alternative preview backend for those who specifically want it.
-- **An LLM API key is optional.** Without one, transcription still works perfectly. You only need a key for AI-generated summaries and translation. Some providers such as Groq or OpenRouter may offer a free tier — check their current pricing pages.
+- **On a slower laptop**, choose **Offline only** in Settings. Whisper handles transcription locally. MeetingBro extracts quotes without running a second model.
 
 ---
 
@@ -107,7 +107,7 @@ Press `Ctrl+C` in the terminal to stop both services together.
 The desktop app is designed so a non-technical user can set everything up from the UI:
 
 - **Automatic backend** — the Electron app starts (and stops) the Python backend for you. While it warms up — including the first-run speech-model download — you see a "Starting / Preparing the speech model" screen instead of a blank window. If the backend can't start, the screen shows the error with **Retry** and **View log**. (If a backend is already running, the app attaches to it instead of launching a second one.)
-- **In-app Settings (⚙ in the header)** — set your **LLM API key / base URL / model** (with a **Test connection** button), the **Whisper model size** and **compute device**, and the fast-captions preview backend. Settings are saved per-user and applied by restarting the backend automatically (only when no session is recording). No `.env` editing required.
+- **Settings** lets you choose offline notes, an installed Ollama model or a compatible API. Save changes between recordings to restart the backend.
 - **Audio device picker** — choose the exact microphone or system-output device next to the Capture selector.
 - **Clear feedback** — if AI summaries silently fall back (e.g. a rejected API key), a banner tells you and links straight to Settings.
 
@@ -292,12 +292,9 @@ cd ../..
 
 ## LLM setup for AI summaries
 
-MeetingBro uses an **optional** cloud or local LLM for:
+**Offline only** extracts original quotes with timestamps. It does not rewrite speech or translate. The default uses offline notes unless a provider is already configured.
 
-- AI meeting summaries (Rolling Summary and Meeting Board)
-- Translation between Chinese, English, and German
-
-**Without a key:** transcription still works. Summaries fall back to keyword extraction.
+**Local Ollama** adds generated summaries and transcript refinement. Start [Ollama](https://ollama.com/download) with a local chat model installed. Open **Settings > Local Ollama > Find installed models**, select the model, test the connection and save. This mode leaves translation off. If the machine struggles with two models, switch back to offline notes.
 
 **With a key:** the easiest way is the in-app **Settings (⚙)** panel — paste your key, pick a provider preset, and click **Test connection**. Or set these three lines in your `.env` file:
 
@@ -307,11 +304,11 @@ MEETINGBRO_LLM_BASE_URL=https://api.openai.com/v1
 MEETINGBRO_LLM_MODEL=gpt-4o-mini
 ```
 
-Supported providers include **OpenAI, Groq, Mistral AI, OpenRouter, Together AI**, and **Ollama** (fully local — no key, no data sent outside your machine).
+Compatible providers include OpenAI, Groq, Mistral AI, OpenRouter and Together AI.
 
 → **See [docs/llm-providers.md](docs/llm-providers.md) for full setup instructions for each provider.**
 
-> **Privacy note:** Only the text transcript is sent to the LLM provider you configure. Audio capture and Whisper transcription run entirely on your machine. If you use a local LLM such as Ollama, no data leaves your device at all.
+> **Privacy:** A cloud provider receives meeting text and prompt context, which may include names and vocabulary hints. Choose **Offline only** to keep notes independent of any model service.
 
 ---
 

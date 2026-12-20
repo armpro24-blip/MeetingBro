@@ -48,33 +48,29 @@ class SileroSpeechDetector:
         self._energy_rms_threshold = energy_rms_threshold
         self._warned_fallback = False
 
-    def _get_model(self):
-        global _SILERO_MODEL
-        if _SILERO_MODEL is not None:
-            return _SILERO_MODEL
-        with _SILERO_LOCK:
-            if _SILERO_MODEL is not None:
-                return _SILERO_MODEL
-            from silero_vad import load_silero_vad
-
-            _SILERO_MODEL = load_silero_vad()
-            return _SILERO_MODEL
-
     def detect(self, samples: np.ndarray, sample_rate: int) -> list[SpeechSpan]:
         if samples.size == 0:
             return []
         try:
             from silero_vad import get_speech_timestamps
 
-            timestamps = get_speech_timestamps(
-                samples,
-                self._get_model(),
-                sampling_rate=sample_rate,
-                threshold=self._threshold,
-                min_speech_duration_ms=self._min_speech_duration_ms,
-                min_silence_duration_ms=self._min_silence_duration_ms,
-                return_seconds=False,
-            )
+            # Silero resets and updates recurrent state throughout each call.
+            # Serialize inference as well as loading across capture sources.
+            global _SILERO_MODEL
+            with _SILERO_LOCK:
+                if _SILERO_MODEL is None:
+                    from silero_vad import load_silero_vad
+
+                    _SILERO_MODEL = load_silero_vad(onnx=True)
+                timestamps = get_speech_timestamps(
+                    samples,
+                    _SILERO_MODEL,
+                    sampling_rate=sample_rate,
+                    threshold=self._threshold,
+                    min_speech_duration_ms=self._min_speech_duration_ms,
+                    min_silence_duration_ms=self._min_silence_duration_ms,
+                    return_seconds=False,
+                )
             return [
                 SpeechSpan(start_frame=int(item["start"]), end_frame=int(item["end"]))
                 for item in timestamps
