@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { TranscriptSearch } from "./TranscriptSearch";
 import {
+  correctTranscript,
   deleteMeeting,
   exportMeetingById,
   fetchMeetings,
@@ -120,6 +121,21 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
       });
   }, []);
 
+  async function saveCorrection(segmentId: string, text: string | null) {
+    const request = selection.current;
+    if (!request || !detail) return;
+    setBusy(true);
+    setActionNote(null);
+    try {
+      const updated = await correctTranscript(request.id, segmentId, text);
+      if (selection.current !== request) return;
+      setDetail({ ...detail, transcript: detail.transcript.map(s => s.id === segmentId ? updated : s) });
+      if (detail.transcript[0]?.id === segmentId) loadList();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const onExport = useCallback(async (id: string) => {
     const request = selection.current;
     setBusy(true);
@@ -185,6 +201,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   key={m.id}
                   type="button"
                   className={`history__item${selectedId === m.id ? " selected" : ""}`}
+                  disabled={busy}
                   aria-pressed={selectedId === m.id}
                   onClick={() => openDetail(m.id)}
                 >
@@ -209,7 +226,11 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   <button type="button" onClick={() => onExport(selectedId)} disabled={busy}>Export</button>
                   <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy}>Delete</button>
                 </div>
-                <TranscriptSearch key={selectedId} segments={detail.transcript} />
+                {detail.transcript.some(s => s.original_text != null) && (
+                  <p role="status">Transcript corrected. Notes, summaries and translations were not updated and may be out of date.</p>
+                )}
+                <TranscriptSearch key={selectedId} segments={detail.transcript} busy={busy}
+                  onSave={meetings?.find(m => m.id === selectedId)?.ended_at ? saveCorrection : undefined} />
                 {overview && (
                   <section className="history__section">
                     <h3>Summary</h3>

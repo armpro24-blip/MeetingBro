@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS transcript_segments (
   start_time REAL NOT NULL,
   end_time REAL NOT NULL,
   text TEXT NOT NULL,
+  corrected_text TEXT,
   original_language TEXT NOT NULL,
   speaker_id TEXT,
   confidence REAL NOT NULL,
@@ -80,6 +81,12 @@ def _utc_now() -> datetime:
     return datetime.now(tz=timezone.utc)
 
 
+class HistorySegment(TranscriptSegment):
+    """History shows effective text and preserves the recognized text when corrected."""
+
+    original_text: str | None = None
+
+
 class Storage:
     """Thin sync SQLite wrapper. Guarded by an internal lock so it is safe to call
     from both the WebSocket loop and background worker threads.
@@ -94,6 +101,9 @@ class Storage:
         self._conn.execute("PRAGMA foreign_keys=ON")
         with self._lock:
             self._conn.executescript(SCHEMA)
+            columns = self._conn.execute("PRAGMA table_info(transcript_segments)")
+            if not any(row[1] == "corrected_text" for row in columns):
+                self._conn.execute("ALTER TABLE transcript_segments ADD COLUMN corrected_text TEXT")
             try:
                 self._conn.execute("ALTER TABLE transcript_segments ADD COLUMN quality TEXT NOT NULL DEFAULT 'ok'")
             except sqlite3.OperationalError:
@@ -120,7 +130,7 @@ class Storage:
     def end_meeting(self, meeting_id: str) -> None:
         with self._lock:
             self._conn.execute(
-                "UPDATE meetings SET ended_at = ? WHERE id = ?",
+                "UPDATE meetings SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
                 (_iso(_utc_now()), meeting_id),
             )
             self._conn.commit()
@@ -164,7 +174,7 @@ class Storage:
                   m.ended_at,
                   m.preferred_summary_language,
                   (SELECT COUNT(*) FROM transcript_segments s WHERE s.meeting_id = m.id) AS segment_count,
-                  (SELECT s2.text FROM transcript_segments s2 WHERE s2.meeting_id = m.id
+                  (SELECT COALESCE(s2.corrected_text, s2.text) FROM transcript_segments s2 WHERE s2.meeting_id = m.id
                      ORDER BY s2.start_time ASC LIMIT 1) AS first_text
                 FROM meetings m
                 ORDER BY m.started_at DESC
@@ -229,22 +239,46 @@ class Storage:
             )
             self._conn.commit()
 
-    def list_segments(self, meeting_id: str) -> list[TranscriptSegment]:
+    def correct_segment(self, meeting_id: str, segment_id: str, text: str | None) -> HistorySegment:
+        """Correct a finished meeting's segment, or restore its original text with None."""
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT m.ended_at FROM meetings m JOIN transcript_segments s ON m.id = s.meeting_id "
+                "WHERE m.id = ? AND s.id = ?", (meeting_id, segment_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(segment_id)
+            if row[0] is None:
+                raise ValueError("meeting has not ended")
+            self._conn.execute(
+                "UPDATE transcript_segments SET corrected_text = NULLIF(?, text) "
+                "WHERE meeting_id = ? AND id = ?", (text, meeting_id, segment_id),
+            )
+            return self._read_segments(meeting_id, segment_id)[0]
+
+    def list_segments(self, meeting_id: str) -> list[HistorySegment]:
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT id, meeting_id, start_time, end_time, text, original_language, speaker_id, confidence, quality, translations, created_at
-                FROM transcript_segments WHERE meeting_id = ? ORDER BY start_time ASC
-                """,
-                (meeting_id,),
-            ).fetchall()
+            return self._read_segments(meeting_id)
+
+    def _read_segments(self, meeting_id: str, segment_id: str | None = None) -> list[HistorySegment]:
+        query = """
+            SELECT id, meeting_id, start_time, end_time, text, original_language,
+                   speaker_id, confidence, quality, translations, created_at, corrected_text
+            FROM transcript_segments WHERE meeting_id = ?
+        """
+        params = [meeting_id]
+        if segment_id is not None:
+            query += " AND id = ?"
+            params.append(segment_id)
+        rows = self._conn.execute(query + " ORDER BY start_time ASC", params)
         return [
-            TranscriptSegment(
+            HistorySegment(
                 id=r[0],
                 meeting_id=r[1],
                 start_time=r[2],
                 end_time=r[3],
-                text=r[4],
+                text=r[11] if r[11] is not None else r[4],
+                original_text=r[4] if r[11] is not None else None,
                 original_language=r[5],
                 speaker_id=r[6],
                 confidence=r[7],

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "app/frontend"
 MODULES = FRONTEND / "node_modules"
 BACKEND_MODULES = {
-    "": "exporter hardware main schemas",
+    "": "desktop_guard exporter hardware main schemas",
     "asr": "base faster_whisper_adapter qwen3_asr_adapter streaming streaming_whisper_adapter",
     "audio": "capture devices enhancement loopback mixed vad",
     "diarization": "base energy neural",
@@ -79,11 +79,11 @@ def build(runtime: Path, model: Path, output: Path) -> None:
     bundle_model(model, output)
 
 
-def build_app(app: Path) -> None:
+def build_app(app: Path, version: str | None = None) -> None:
     (app / "electron").mkdir(parents=True)
     for name in ("main.cjs", "backend.cjs", "preload.cjs", "settings-store.cjs"):
         shutil.copyfile(FRONTEND / "electron" / name, app / "electron" / name)
-    version = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))["version"]
+    version = version or json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))["version"]
     package = {"name": "MeetingBro", "main": "electron/main.cjs", "version": version}
     (app / "package.json").write_text(json.dumps(package), encoding="utf-8")
     subprocess.run([

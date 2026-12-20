@@ -13,6 +13,7 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from .desktop_guard import install_desktop_guard
 from pydantic import BaseModel
 
 from .asr.base import ASRAdapter
@@ -33,11 +34,10 @@ from .schemas import (
     Note,
     SessionStatePayload,
     SummarySnapshot,
-    TranscriptSegment,
 )
 from .session.manager import SessionConfig, SessionManager
 from .session.profiles import DEFAULT_RUNTIME_PROFILE, normalize_runtime_profile, runtime_profile_defaults
-from .storage.db import Storage
+from .storage.db import HistorySegment, Storage
 from .summarization.llm import LLMSummarizer
 from .translation.llm import LLMTranslator
 
@@ -505,6 +505,9 @@ def _build_preview_asr(hardware: HardwareProfile | None = None, formal_asr: Opti
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.environ.get("MEETINGBRO_DESKTOP_TOKEN"):
+        import onnxruntime
+        onnxruntime.disable_telemetry_events()
     _load_dotenv_if_present()
     hardware = detect_hardware_profile()
     startup_runtime_profile = normalize_runtime_profile(
@@ -628,6 +631,12 @@ async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
         try:
             await loop.run_in_executor(None, asr.ensure_loaded)
+            if os.environ.get("MEETINGBRO_DESKTOP_TOKEN"):
+                # Keep the first Silero import and inference off the capture loop.
+                import numpy as np
+                from .audio.vad import SileroSpeechDetector
+
+                await asyncio.to_thread(SileroSpeechDetector().detect, np.zeros(1600, dtype=np.float32), 16000)
         except Exception as exc:  # noqa: BLE001 - surface any load/download failure
             app.state.ready_phase = "error"
             app.state.ready_detail = str(exc)
@@ -659,6 +668,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+install_desktop_guard(app)
 
 
 @app.get("/health")
@@ -824,8 +834,26 @@ async def list_notes(meeting_id: str) -> list[Note]:
     return storage.list_notes(meeting_id)
 
 
-@app.get("/meetings/{meeting_id}/transcript", response_model=list[TranscriptSegment])
-async def list_transcript(meeting_id: str) -> list[TranscriptSegment]:
+class TranscriptCorrection(BaseModel):
+    text: str | None
+
+
+@app.patch("/meetings/{meeting_id}/transcript/{segment_id}")
+async def correct_transcript(meeting_id: str, segment_id: str, req: TranscriptCorrection) -> HistorySegment:
+    """Save corrected text, or restore the original with null. Never regenerate notes."""
+    if req.text is not None and not req.text.strip():
+        raise HTTPException(status_code=422, detail="correction cannot be blank")
+    storage: Storage = app.state.storage
+    try:
+        return storage.correct_segment(meeting_id, segment_id, req.text)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="transcript segment not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/meetings/{meeting_id}/transcript", response_model=list[HistorySegment])
+async def list_transcript(meeting_id: str) -> list[HistorySegment]:
     storage: Storage = app.state.storage
     return storage.list_segments(meeting_id)
 

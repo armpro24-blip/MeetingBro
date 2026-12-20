@@ -9,6 +9,7 @@ const { app } = require("electron");
 const { spawn, execFile } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHmac } = require("node:crypto");
 
 const HEALTH_POLL_INTERVAL_MS = 500;
 const LOG_TAIL_LINES = 200;
@@ -37,12 +38,14 @@ function portableEnv(settings) {
     MEETINGBRO_HOST: "127.0.0.1",
     MEETINGBRO_WHISPER_SIZE: path.join(process.resourcesPath, "small"),
     MEETINGBRO_WHISPER_DEVICE: "cpu",
+    MEETINGBRO_WHISPER_CPU_THREADS: String(Math.min(4, require("node:os").availableParallelism())),
     MEETINGBRO_WHISPER_COMPUTE_TYPE: "int8",
   };
 }
 
 class BackendSupervisor {
-  constructor({ onStatus } = {}) {
+  constructor({ onStatus, desktopToken } = {}) {
+    this.desktopToken = desktopToken;
     this.onStatus = typeof onStatus === "function" ? onStatus : () => {};
     this.child = null;
     this.childExited = false;
@@ -170,8 +173,13 @@ class BackendSupervisor {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${this.httpBase()}/health`, { signal: controller.signal, redirect: "error" });
+      // Do not disclose the API token to a process occupying the configured port.
+      const guarded = app.isPackaged && this.child && !this.childExited && !this.quitting;
+      const proof = label => createHmac("sha256", this.desktopToken).update(label).digest("hex");
+      const headers = guarded ? { "X-MeetingBro-Health": proof("probe") } : {};
+      const res = await fetch(`${this.httpBase()}/health`, { headers, signal: controller.signal, redirect: "error" });
       if (!res.ok) return null;
+      if (guarded && res.headers.get("X-MeetingBro-Health") !== proof("response")) return null;
       return await res.json();
     } catch {
       return null;
@@ -236,7 +244,8 @@ class BackendSupervisor {
       const args = app.isPackaged ? ["-E", "-s", "-B", "-X", "utf8"] : [];
       this.child = spawn(venvPython, [...args, "-m", "meetingbro.main"], {
         cwd: backendDir,
-        env: app.isPackaged ? portableEnv(env) : { ...process.env, ...env, MEETINGBRO_PORT: String(this.port) },
+        env: app.isPackaged ? portableEnv({ ...env, MEETINGBRO_DESKTOP_TOKEN: this.desktopToken })
+          : { ...process.env, ...env, MEETINGBRO_PORT: String(this.port) },
         windowsHide: true,
       });
     } catch (err) {

@@ -1768,10 +1768,7 @@ class SessionManager:
 
                 for seg in candidates:
                     await self._persist_and_emit_segment(seg)
-                self._schedule_summary(self._maybe_emit_rolling())
-                self._schedule_summary(self._maybe_emit_memory())
-                self._schedule_summary(self._maybe_emit_cumulative())
-                self._schedule_summary(self._maybe_emit_refined_transcript())
+                self._schedule_live_summaries()
                 self._state.qwen_targeted_retry_recovered += len(candidates)
                 self._state.qwen_targeted_retry_last_reason = "recovered"
                 logger.info(
@@ -1917,10 +1914,7 @@ class SessionManager:
                     await self._flush_silence_boundary_segments()
                     await self._emit_session_progress_if_needed()
                     if len(self._state.segments) > committed_before_silence:
-                        self._schedule_summary(self._maybe_emit_rolling())
-                        self._schedule_summary(self._maybe_emit_memory())
-                        self._schedule_summary(self._maybe_emit_cumulative())
-                        self._schedule_summary(self._maybe_emit_refined_transcript())
+                        self._schedule_live_summaries()
                     overlap_buf = np.zeros(0, dtype=np.float32)
                     return
 
@@ -2113,10 +2107,7 @@ class SessionManager:
                 )
                 await self._emit_session_progress_if_needed()
     
-                self._schedule_summary(self._maybe_emit_rolling())
-                self._schedule_summary(self._maybe_emit_memory())
-                self._schedule_summary(self._maybe_emit_cumulative())
-                self._schedule_summary(self._maybe_emit_refined_transcript())
+                self._schedule_live_summaries()
 
             queue_chunk_seconds = max(0.05, self._cfg.audio_chunk_seconds)
             audio_queue_maxsize = max(
@@ -2496,6 +2487,8 @@ class SessionManager:
 
         # The desktop closes the sample socket on this event, after the last snapshots.
         if self._cfg.audio_source_name == "sample" and not self._stopped.is_set():
+            # History must be editable as soon as the desktop receives this event.
+            self._cfg.storage.end_meeting(self._state.meeting_id)
             await self._emit("session_state", self._session_state_payload(state="ended"))
             self._stopped.set()
 
@@ -2574,16 +2567,28 @@ class SessionManager:
             return False, reason
         return True, None
 
-    def _schedule_summary(self, coro) -> None:
-        """Run a summary coroutine as a background task."""
-        self._update_resource_pressure()
-        if self._state.resource_pressure_level == "critical":
-            self._governor_skip("summary")
-            coro.close()
+    def _defer_live_summaries_for_audio(self) -> bool:
+        return (
+            self._cfg.runtime_profile == "balanced"
+            and self._cfg.formal_asr_device == "cpu"
+            and self._state.audio_input_backlog_seconds >= self._cfg.resource_pressure_backlog_seconds
+        )
+
+    def _schedule_live_summaries(self) -> None:
+        refreshes = (
+            self._maybe_emit_rolling,
+            self._maybe_emit_memory,
+            self._maybe_emit_cumulative,
+            self._maybe_emit_refined_transcript,
+        )
+        if self._update_resource_pressure() == "critical" or self._defer_live_summaries_for_audio():
+            for _ in refreshes:
+                self._governor_skip("summary")
             return
-        task = asyncio.create_task(coro)
-        self._summary_tasks.add(task)
-        task.add_done_callback(self._summary_tasks.discard)
+        for refresh in refreshes:
+            task = asyncio.create_task(refresh())
+            self._summary_tasks.add(task)
+            task.add_done_callback(self._summary_tasks.discard)
 
     def _schedule_translation(self, seg: TranscriptSegment, target_language: LanguageCode) -> None:
         if seg.original_language == target_language:
@@ -3685,6 +3690,10 @@ class SessionManager:
     async def _maybe_emit_rolling(self) -> None:
         now = self._state.elapsed_seconds
         overdue = (now - self._state.last_rolling_at) >= (self._cfg.rolling_interval_seconds * 2.0)
+        # Audio can pile up between scheduling and execution, even for an overdue refresh.
+        if self._defer_live_summaries_for_audio():
+            self._governor_skip("rolling")
+            return
         if not self._governor_allows_background("rolling"):
             # Keep summary-only mode responsive: if rolling has been stale for too
             # long, allow one catch-up refresh even under pressure.

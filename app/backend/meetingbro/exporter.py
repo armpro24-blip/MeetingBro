@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .schemas import ExportMeetingResponse, LanguageCode, Note, SummarySnapshot, TranscriptSegment
-from .storage.db import Storage
+from .storage.db import HistorySegment, Storage
+
+
+STALE_WARNING = "> Transcript corrected. Notes, summaries, clean conversation and translations may be out of date."
 
 
 def _format_seconds(seconds: float) -> str:
@@ -72,7 +75,7 @@ def _write_transcript(
     path: Path,
     *,
     meeting: dict[str, str | None],
-    segments: list[TranscriptSegment],
+    segments: list[HistorySegment],
     client_metadata: dict[str, Any],
     bilingual: bool = False,
     target_language: Optional[LanguageCode] = None,
@@ -93,6 +96,8 @@ def _write_transcript(
         lines.append(f"- Source: `{client_metadata['source']}`")
     if client_metadata.get("runtime_profile"):
         lines.append(f"- Runtime mode: `{client_metadata['runtime_profile']}`")
+    if any(seg.original_text is not None for seg in segments):
+        lines.extend(["", STALE_WARNING])
     lines.extend(["", transcript_heading, ""])
 
     if not segments:
@@ -107,15 +112,21 @@ def _write_transcript(
         for seg in segments:
             translation = seg.text if seg.original_language == resolved_language else (seg.translations.get(resolved_language) or "").strip()
             time_range = f"{_format_seconds(seg.start_time)}–{_format_seconds(seg.end_time)}"
+            source = _escape_table_cell(seg.text)
+            if seg.original_text is not None:
+                source = f"**Corrected:** {source}<br>**Original:** {_escape_table_cell(seg.original_text)}"
             lines.append(
-                f"| {time_range} | {_escape_table_cell(_speaker_label(seg))} | {_escape_table_cell(seg.text)} | {_escape_table_cell(translation) or '—'} |"
+                f"| {time_range} | {_escape_table_cell(_speaker_label(seg))} | {source} | {_escape_table_cell(translation) or '—'} |"
             )
     for seg in segments:
         if bilingual:
             continue
         time_range = f"{_format_seconds(seg.start_time)}–{_format_seconds(seg.end_time)}"
         lines.append(f"### [{time_range}] {_speaker_label(seg)} ({seg.original_language})")
-        lines.append(seg.text.strip())
+        if seg.original_text is None:
+            lines.append(seg.text.strip())
+        else:
+            lines.extend([f"**Corrected:** {seg.text.strip()}", "", f"**Original:** {seg.original_text.strip()}"])
         for language, translation in sorted(seg.translations.items()):
             if translation.strip() and translation.strip() != seg.text.strip():
                 lines.append("")
@@ -157,6 +168,7 @@ def _write_summary(
     meeting: dict[str, str | None],
     snapshots: list[SummarySnapshot],
     notes: list[Note],
+    warnings: list[str],
 ) -> None:
     latest = _latest_by_type(snapshots)
     sections = [
@@ -175,6 +187,7 @@ def _write_summary(
         f"- Ended: {_display_time(meeting.get('ended_at'))}",
         "",
     ]
+    lines.extend(warnings)
     bookmark_lines = _bookmark_lines(notes)
     if bookmark_lines:
         lines.extend(["## Bookmarks", *bookmark_lines, ""])
@@ -234,6 +247,7 @@ def _write_clean_conversation(
     *,
     meeting: dict[str, str | None],
     snapshots: list[SummarySnapshot],
+    warnings: list[str],
 ) -> bool:
     latest = _latest_by_type(snapshots)
     snap = latest.get("refined_transcript")
@@ -249,6 +263,7 @@ def _write_clean_conversation(
         f"- Covered: {_format_seconds(snap.time_start)}â€“{_format_seconds(snap.time_end)}",
         f"- Language: `{snap.language}`",
         "",
+        *warnings,
         snap.content.strip(),
     ]
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
@@ -294,9 +309,10 @@ def export_meeting(
         bilingual=bilingual,
         target_language=target_language,
     )
-    _write_summary(summary_path, meeting=meeting, snapshots=snapshots, notes=notes)
+    warnings = [STALE_WARNING, ""] if any(seg.original_text is not None for seg in segments) else []
+    _write_summary(summary_path, meeting=meeting, snapshots=snapshots, notes=notes, warnings=warnings)
     files = ["transcript.md", "summary.md", "metadata.json"]
-    if _write_clean_conversation(clean_conversation_path, meeting=meeting, snapshots=snapshots):
+    if _write_clean_conversation(clean_conversation_path, meeting=meeting, snapshots=snapshots, warnings=warnings):
         files.insert(1, "clean_conversation.md")
 
     metadata = {
