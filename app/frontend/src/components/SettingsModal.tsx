@@ -7,6 +7,7 @@ interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   sessionActive: boolean;
+  backendReady: boolean;
 }
 
 declare const __PORTABLE__: boolean;
@@ -21,7 +22,7 @@ const WHISPER_SIZES = ["auto", "tiny", "base", "small", "medium", "large-v2", "l
 // Large tiers are slow on CPU; surface a GPU-recommended hint when no CUDA is available.
 const GPU_RECOMMENDED_SIZES = new Set(["large-v2", "large-v3", "large-v3-turbo"]);
 
-export function SettingsModal({ open, onClose, sessionActive }: SettingsModalProps) {
+export function SettingsModal({ open, onClose, sessionActive, backendReady }: SettingsModalProps) {
   const bridge = typeof window !== "undefined" ? window.meetingbro : undefined;
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [config, setConfig] = useState<BackendConfig | null>(null);
@@ -30,6 +31,8 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
   const [models, setModels] = useState<string[] | null>(null);
   const [discoveryError, setDiscoveryError] = useState("");
   const [testResult, setTestResult] = useState<TestLlmResult | null>(null);
+  const [changingRecognition, setChangingRecognition] = useState(false);
+  const [recognitionError, setRecognitionError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
 
@@ -40,8 +43,15 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
     setDiscoveryError("");
     setTestResult(null);
     bridge?.getSettings?.().then(setSettings).catch(() => {});
-    fetchConfig().then(setConfig).catch(() => setConfig(null));
   }, [open, bridge]);
+
+  useEffect(() => {
+    setConfig(null);
+    if (!open || !backendReady) return;
+    let current = true;
+    fetchConfig().then(result => { if (current) setConfig(result); }).catch(() => {});
+    return () => { current = false; };
+  }, [open, backendReady, sessionActive]);
 
   if (!open) return null;
 
@@ -96,6 +106,20 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
     }
   };
 
+  const changeRecognition = async (enabled: boolean) => {
+    if (!bridge || sessionActive) return;
+    setRecognitionError("");
+    setChangingRecognition(true);
+    try {
+      const saved = await bridge.setEnhancedRecognition(enabled);
+      update({ enhancedRecognition: saved.enhancedRecognition });
+    } catch (err) {
+      setRecognitionError((err as Error).message);
+    } finally {
+      setChangingRecognition(false);
+    }
+  };
+
   const onSave = async () => {
     if (!settings || !bridge?.saveSettings) return;
     setSaving(true);
@@ -112,6 +136,9 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
     }
   };
 
+  const preview = config?.preview_backend;
+  const fallback = settings?.enhancedRecognition && preview && preview !== "qwen3";
+  const recognitionDisabled = sessionActive || changingRecognition || saving || !backendReady;
   const recommended = config?.hardware.recommended_whisper_size;
   const cudaAvailable = Boolean(config?.cuda_available);
   const showGpuSizeHint = Boolean(settings && GPU_RECOMMENDED_SIZES.has(settings.whisperSize) && !cudaAvailable);
@@ -199,7 +226,7 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
               <h3>Speech model</h3>
               {portable ? (
                 <p className="settings-hint">
-                  This portable build uses the included Whisper small model on CPU for captions and transcription.
+                  Final transcripts use the included Whisper small model on CPU.
                 </p>
               ) : (
                 <>
@@ -229,11 +256,33 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
                     </select>
                   </label>
                   <label className="settings-field settings-field--inline">
-                    <input type="checkbox" checked={settings.previewBackend === "qwen3"} onChange={(e) => update({ previewBackend: e.target.checked ? "qwen3" : "shared" })} />
-                    <span>Fast live captions (Qwen3 preview) — needs the Qwen3 model downloaded</span>
+                    <input type="checkbox" disabled={settings.enhancedRecognition || changingRecognition} checked={settings.previewBackend === "qwen3"} onChange={(e) => update({ previewBackend: e.target.checked ? "qwen3" : "shared" })} />
+                    <span>Manual Qwen3 preview (when Enhanced recognition is off) — needs the Qwen3 model downloaded</span>
                   </label>
                 </>
               )}
+              <h3>Enhanced recognition: {settings.enhancedRecognition ? "on" : "off"}</h3>
+              <p className="settings-hint">
+                Downloads about 987 MB from Hugging Face if needed. Uses Qwen3 on CPU for live captions and Whisper for final text.
+                Limited resources or missing files can switch previews to shared Whisper. Changes restart the backend immediately.
+              </p>
+              <p role="status" className="settings-hint">
+                Backend preview: {preview === "shared" ? "shared Whisper" : preview === "qwen3" ? "Qwen3" : preview || "unknown"}.
+                {fallback && " Enhanced recognition unavailable. Free resources or retry setup."}
+                {changingRecognition && " Preparing recognition..."}
+              </p>
+              {(!settings.enhancedRecognition || fallback) && (
+                <button type="button" className="settings-btn" disabled={recognitionDisabled} onClick={() => changeRecognition(true)}>
+                  {fallback ? "Retry enhanced recognition" : "Enable enhanced recognition"}
+                </button>
+              )}
+              {settings.enhancedRecognition && (
+                <button type="button" className="settings-btn" disabled={recognitionDisabled} onClick={() => changeRecognition(false)}>
+                  Turn off enhanced recognition
+                </button>
+              )}
+              {sessionActive && <p className="settings-hint">Stop the meeting to change recognition.</p>}
+              {recognitionError && <p role="alert" className="settings-hint">{recognitionError}</p>}
             </section>
           </div>
         )}
@@ -242,7 +291,7 @@ export function SettingsModal({ open, onClose, sessionActive }: SettingsModalPro
           {saveNote && <span className="settings-save-note">{saveNote}</span>}
           {sessionActive && <span className="settings-hint">Stop the meeting to change AI settings.</span>}
           <button type="button" className="settings-btn" onClick={onClose}>Close</button>
-          <button type="button" className="settings-btn settings-btn--primary" onClick={onSave} disabled={!hasBridge || saving || !settings || discovering || invalid}>
+          <button type="button" className="settings-btn settings-btn--primary" onClick={onSave} disabled={!hasBridge || changingRecognition || saving || !settings || discovering || invalid}>
             {saving ? "Saving…" : "Save & apply"}
           </button>
         </div>

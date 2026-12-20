@@ -81,7 +81,7 @@ def build(runtime: Path, model: Path, output: Path) -> None:
 
 def build_app(app: Path, version: str | None = None) -> None:
     (app / "electron").mkdir(parents=True)
-    for name in ("main.cjs", "backend.cjs", "preload.cjs", "settings-store.cjs"):
+    for name in ("main.cjs", "backend.cjs", "preload.cjs", "settings-store.cjs", "enhanced-model.cjs"):
         shutil.copyfile(FRONTEND / "electron" / name, app / "electron" / name)
     version = version or json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))["version"]
     package = {"name": "MeetingBro", "main": "electron/main.cjs", "version": version}

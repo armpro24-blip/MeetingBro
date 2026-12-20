@@ -32,6 +32,7 @@ export interface AppSettings {
   llm: LlmSettings;
   whisperSize: string;
   whisperDevice: string;
+  enhancedRecognition: boolean;
   previewBackend: "qwen3" | "shared";
 }
 
@@ -53,6 +54,7 @@ export interface MeetingBroBridge {
   openBackendLog: () => Promise<string>;
   setSessionActive: (active: boolean) => void;
 
+  setEnhancedRecognition: (enabled: boolean) => Promise<AppSettings>;
   getSettings: () => Promise<AppSettings>;
   saveSettings: (partial: Partial<AppSettings>) => Promise<SaveSettingsResult>;
 }

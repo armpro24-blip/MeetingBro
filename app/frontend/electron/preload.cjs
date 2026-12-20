@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("meetingbro", {
   setSessionActive: (active) => ipcRenderer.send("meetingbro:set-session-active", active),
 
   // Settings
+  setEnhancedRecognition: (enabled) => ipcRenderer.invoke("meetingbro:set-enhanced-recognition", enabled),
   getSettings: () => ipcRenderer.invoke("meetingbro:get-settings"),
   saveSettings: (partial) => ipcRenderer.invoke("meetingbro:save-settings", partial),
 });

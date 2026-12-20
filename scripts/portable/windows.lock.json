@@ -147,6 +147,14 @@
     "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
     "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
   ],
+  "sherpa_onnx-2.0.4-cp312-cp312-win_amd64.whl": [
+    "https://files.pythonhosted.org/packages/3a/a0/496e2d83b04c884fe992bcccce93fc586b11769de85df724111fac96cfec/sherpa_onnx-2.0.4-cp312-cp312-win_amd64.whl",
+    "ede4c032ce527c953138c226e91228ed987c790987b7ac8c11b37da37ef66779"
+  ],
+  "sherpa_onnx_core-2.0.4-py3-none-win_amd64.whl": [
+    "https://files.pythonhosted.org/packages/17/1c/c257f40d17c228c627961f7d65fbb2aa4397c7393cb6779b99eeb32f9947/sherpa_onnx_core-2.0.4-py3-none-win_amd64.whl",
+    "c4ae7a06bedc35b52f1278c2dbddd5d33758ae0573a11357bcf87577c8502574"
+  ],
   "silero_vad-6.3-py3-none-any.whl": [
     "https://files.pythonhosted.org/packages/45/e4/5b8e7edbd7dd64c56a5f2b6794cef3479a9cf6953cd369386a94e5a45f21/silero_vad-6.3-py3-none-any.whl",
     "4ac390372ab796e13051684f3f61bb87e2ee49ed947626285f4d55a19e6a3b90"

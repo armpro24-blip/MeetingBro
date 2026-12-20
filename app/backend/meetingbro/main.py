@@ -263,12 +263,18 @@ def _configured_preview_runtime(
     formal_device: str,
 ) -> tuple[str, str]:
     preview_backend = os.environ.get("MEETINGBRO_PREVIEW_ASR_BACKEND", "").strip().lower()
+    if preview_backend == "shared":
+        return "shared", formal_device
     if preview_backend == "qwen3":
-        # Guard: the Qwen model is optional (~700 MB, not auto-downloaded). If it
+        # Guard: the Qwen model is optional (987 MB, opt-in download). If it
         # is missing, degrade to a shared (formal-model) preview instead of
         # failing every preview decode — so enabling preview by default is safe.
         model_dir = _resolve_qwen_model_dir()
-        if not model_dir.exists():
+        try:
+            available = model_dir.is_dir()
+        except OSError:
+            available = False
+        if not available:
             logger.warning(
                 "Qwen3 preview backend selected but model dir not found (%s); "
                 "using shared preview instead",
@@ -289,7 +295,8 @@ def _configured_preview_runtime(
     # Auto-default: when no backend is explicitly set (or set to "auto"), prefer
     # whisper-streaming if the Qwen model dir does not exist (Whisper-only majority).
     # When the Qwen model dir exists, keep qwen3 as the default for performance users.
-    if not preview_backend or preview_backend == "auto":
+    preview_size = os.environ.get("MEETINGBRO_PREVIEW_WHISPER_SIZE", "").strip()
+    if preview_backend in ("", "auto") and not preview_size:
         model_dir = _resolve_qwen_model_dir()
         if not model_dir.exists():
             logger.info(
@@ -306,7 +313,6 @@ def _configured_preview_runtime(
             ),
         )
 
-    preview_size = os.environ.get("MEETINGBRO_PREVIEW_WHISPER_SIZE", "").strip()
     if not preview_size or preview_size.lower() == "shared":
         return "shared", formal_device
 
@@ -340,77 +346,54 @@ def _enforce_performance_requires_qwen(
     return profile_name, None
 
 
-def _maybe_start_preview_prewarm(
-    app: FastAPI,
-    *,
-    preview_asr: Optional[ASRAdapter],
-    preview_backend_name: str,
-    profile_name: str,
-    reason: str,
-) -> None:
-    if not (
-        preview_backend_name == "qwen3"
-        and preview_asr is not None
-        and _env_bool("MEETINGBRO_PREVIEW_QWEN3_PREWARM", True)
-        and hasattr(preview_asr, "prewarm")
-    ):
-        app.state.preview_asr_prewarm_future = None
+def _use_shared_preview(app: FastAPI) -> None:
+    app.state.preview_asr = None
+    app.state.preview_asr_backend_name = "shared"
+    app.state.preview_asr_device = app.state.formal_asr_device
+    app.state.preview_asr_prewarm_future = None
+
+
+def _load_preview_asr(app: FastAPI, *, profile_name: str) -> None:
+    backend = app.state.preview_asr_backend_name
+    try:
+        preview = _build_preview_asr(app.state.hardware_profile, formal_asr=app.state.asr)
+    except Exception as exc:
+        if backend != "qwen3":
+            raise
+        logger.warning("Qwen3 preview unavailable (%s); using shared Whisper", exc)
+        preview = None
+    if preview is None:
+        _use_shared_preview(app)
+        return
+    app.state.preview_asr = preview
+    logger.info("loaded preview ASR runtime_profile=%s backend=%s", profile_name, backend)
+    warm = getattr(preview, "prewarm", None)
+    if backend != "qwen3" or warm is None or not _env_bool("MEETINGBRO_PREVIEW_QWEN3_PREWARM", True):
         return
 
-    loop = asyncio.get_running_loop()
-    prewarm_future = loop.run_in_executor(None, preview_asr.prewarm)  # type: ignore[attr-defined]
-
-    def _log_preview_prewarm_done(task) -> None:
+    async def prewarm() -> None:
         try:
-            task.result()
+            await asyncio.to_thread(warm)
         except Exception as exc:
-            logger.warning("Qwen3 preview ASR prewarm failed: %s", exc)
+            logger.warning("Qwen3 prewarm failed (%s); using shared Whisper", exc)
+            if app.state.preview_asr is preview:
+                _use_shared_preview(app)
         else:
             logger.info("Qwen3 preview ASR prewarm completed")
 
-    prewarm_future.add_done_callback(_log_preview_prewarm_done)
-    app.state.preview_asr_prewarm_future = prewarm_future
-    logger.info(
-        "starting Qwen3 preview ASR prewarm reason=%s runtime_profile=%s",
-        reason,
-        profile_name,
-    )
+    app.state.preview_asr_prewarm_future = asyncio.create_task(prewarm())
 
 
 async def _ensure_preview_asr_loaded(app: FastAPI, *, profile_name: str) -> None:
-    if getattr(app.state, "preview_asr", None) is not None:
-        return
-    if getattr(app.state, "preview_asr_backend_name", "shared") == "shared":
-        return
-
     async with app.state.preview_asr_build_lock:
-        if getattr(app.state, "preview_asr", None) is not None:
+        if app.state.preview_asr_backend_name == "shared":
             return
-
-        preview_asr = _build_preview_asr(
-            getattr(app.state, "hardware_profile", None),
-            formal_asr=getattr(app.state, "asr", None),
-        )
-        app.state.preview_asr = preview_asr
-        if preview_asr is None:
-            app.state.preview_asr_backend_name = "shared"
-            app.state.preview_asr_device = getattr(app.state, "formal_asr_device", "cpu")
-            app.state.preview_asr_prewarm_future = None
-            return
-
-        logger.info(
-            "loaded preview ASR on demand runtime_profile=%s backend=%s device=%s",
-            profile_name,
-            app.state.preview_asr_backend_name,
-            app.state.preview_asr_device,
-        )
-        _maybe_start_preview_prewarm(
-            app,
-            preview_asr=preview_asr,
-            preview_backend_name=app.state.preview_asr_backend_name,
-            profile_name=profile_name,
-            reason="on_demand",
-        )
+        if app.state.preview_asr is None:
+            _load_preview_asr(app, profile_name=profile_name)
+        # Don't hand a session an untested adapter or let a disconnect cancel
+        # the shared startup task. Formal readiness remains independent.
+        if app.state.preview_asr_prewarm_future is not None:
+            await asyncio.shield(app.state.preview_asr_prewarm_future)
 
 
 def _build_streaming_preview_adapter(formal_asr: ASRAdapter) -> "ASRAdapter":
@@ -422,6 +405,9 @@ def _build_streaming_preview_adapter(formal_asr: ASRAdapter) -> "ASRAdapter":
 
 def _build_preview_asr(hardware: HardwareProfile | None = None, formal_asr: Optional[ASRAdapter] = None) -> ASRAdapter | None:
     backend = os.environ.get("MEETINGBRO_PREVIEW_ASR_BACKEND", "").strip().lower()
+
+    if backend == "shared":
+        return None
 
     if backend == "whisper-streaming":
         if formal_asr is None:
@@ -539,19 +525,14 @@ async def lifespan(app: FastAPI):
         hardware,
         formal_device=whisper_device,
     )
-    preview_asr = None
-    if _should_load_preview_asr(
-        profile_settings=startup_profile_settings,
-        preview_backend_name=_preview_asr_backend_name,
-    ):
-        preview_asr = _build_preview_asr(hardware, formal_asr=asr)
     app.state.storage = storage
     app.state.hardware_profile = hardware
     app.state.asr = asr
     app.state.formal_asr_device = whisper_device
     app.state.whisper_size = whisper_size
     app.state.whisper_compute_type = whisper_compute_type
-    app.state.preview_asr = preview_asr
+    app.state.preview_asr = None
+    app.state.preview_asr_prewarm_future = None
     app.state.preview_asr_backend_name = _preview_asr_backend_name
     app.state.preview_asr_device = _preview_asr_device
     app.state.preview_asr_build_lock = asyncio.Lock()
@@ -564,21 +545,11 @@ async def lifespan(app: FastAPI):
     app.state.ready = False
     app.state.ready_phase = "loading_model"
     app.state.ready_detail = None
-    if preview_asr is not None:
-        _maybe_start_preview_prewarm(
-            app,
-            preview_asr=preview_asr,
-            preview_backend_name=_preview_asr_backend_name,
-            profile_name=startup_runtime_profile,
-            reason="startup",
-        )
-    else:
-        if _preview_asr_backend_name != "shared" and not bool(startup_profile_settings.get("fast_preview_enabled", True)):
-            logger.info(
-                "skipping preview ASR load because runtime profile %s disables fast preview",
-                startup_runtime_profile,
-            )
-        app.state.preview_asr_prewarm_future = None
+    if _should_load_preview_asr(
+        profile_settings=startup_profile_settings,
+        preview_backend_name=_preview_asr_backend_name,
+    ):
+        _load_preview_asr(app, profile_name=startup_runtime_profile)
     logger.info(
         "MeetingBro backend starting db=%s hardware=%s hardware_summary=%s whisper_size=%s whisper_device=%s compute=%s beam=%d cpu_threads=%d whisper_workers=%d preview_backend=%s preview_device=%s preview_compute=%s preview_asr_workers=%d preview_loaded=%s chunk=%.2fs accum=%.2fs silence_rms=%.4f audio_conditioning=%s denoise=%s pre_vad=%s pre_vad_conditioning=%s pre_vad_threshold=%.2f pre_vad_energy_rms=%.4f pre_vad_max=%.1fs weak_rescue=%s weak_rescue_rms=%.4f..%.4f language_lock=%s asr_retry=%s asr_safeguard=%s safeguard_rtf=%.2f suspicious_no_speech=%.2f suspicious_avg_logprob=%.2f suspicious_compression=%.2f mixed_mic_gain=%.2f mixed_system_gain=%.2f mixed_auto_balance=%s mixed_max_mic_boost=%.2f asr_workers=%d summary_workers=%d translation_workers=%d translation_backfill=%d translation_max_pending=%d",
         storage._db_path,
@@ -590,14 +561,14 @@ async def lifespan(app: FastAPI):
         _env_int("MEETINGBRO_WHISPER_BEAM_SIZE", 1),
         _env_int("MEETINGBRO_WHISPER_CPU_THREADS", 0),
         _env_int("MEETINGBRO_WHISPER_NUM_WORKERS", 1),
-        _preview_asr_backend_name,
-        _preview_asr_device,
+        app.state.preview_asr_backend_name,
+        app.state.preview_asr_device,
         _env_str_auto("MEETINGBRO_PREVIEW_WHISPER_COMPUTE_TYPE", "int8"),
         _env_int(
             "MEETINGBRO_PREVIEW_ASR_EXECUTOR_WORKERS",
             _recommended_preview_asr_executor_workers(),
         ),
-        preview_asr is not None,
+        app.state.preview_asr is not None,
         _env_float("MEETINGBRO_CHUNK_SECONDS", 0.5),
         _env_float("MEETINGBRO_ASR_ACCUM_SECONDS", 1.5),
         _env_float("MEETINGBRO_SILENCE_RMS_THRESHOLD", 0.002),
@@ -714,7 +685,7 @@ async def get_config() -> dict:
         "whisper_size": getattr(app.state, "whisper_size", "auto"),
         "whisper_device": getattr(app.state, "formal_asr_device", "cpu"),
         "whisper_compute_type": getattr(app.state, "whisper_compute_type", "auto"),
-        "preview_backend": getattr(app.state, "preview_asr_backend_name", "shared"),
+        "preview_backend": app.state.preview_asr_backend_name if getattr(app.state, "preview_asr", None) else "shared",
         "port": _env_int("MEETINGBRO_PORT", 8765),
         "cuda_available": bool(getattr(hardware, "ctranslate2_cuda_available", False)),
         "llm_provider": mode,
