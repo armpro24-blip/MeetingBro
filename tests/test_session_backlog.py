@@ -19,6 +19,22 @@ class Burst:
 
 
 class SessionBacklogTests(IsolatedAsyncioTestCase):
+    async def test_end_marker_does_not_evict_audio(self):
+        for capacity, lost in [(7, 0), (6, 1)]:
+            with self.subTest(capacity=capacity):
+                asr = Mock()
+                asr.transcribe.return_value = []
+                manager = SessionManager(SessionConfig(
+                    Burst(), asr, Mock(), None, Mock(), audio_chunk_seconds=1,
+                    audio_input_queue_max_seconds=capacity, fast_preview_enabled=False,
+                    asr_accumulation_seconds=1, pre_vad_enabled=False, asr_retry_enabled=False,
+                ))
+                self.addCleanup(manager._shutdown_executors)
+                await asyncio.wait_for(manager._run(), timeout=5)
+                self.assertEqual(manager._state.audio_input_queue_drop_total, lost)
+                self.assertEqual(asr.transcribe.call_count, capacity)
+                self.assertEqual(manager._state.audio_input_backlog_seconds, 0)
+
     async def test_balanced_defers_rolling_until_audio_recovers(self):
         # Compress cadence to one second; queue a burst just below the drop limit.
         asr = Mock()

@@ -119,9 +119,12 @@ class PreVadSegmenter:
         self._max_segment_seconds = max_segment_seconds
         self._pending_samples: list[np.ndarray] = []
         self._pending_start_time: Optional[float] = None
-        self._silence_after_speech_seconds: float = 0.0
+        self._silence_after_speech_seconds: Optional[float] = None
+        self.silence_boundary = False
 
     def push(self, chunk: AudioChunk) -> list[AudioChunk]:
+        # A duration cap can emit speech without ending the utterance.
+        self.silence_boundary = False
         if not self._enabled:
             return [chunk]
 
@@ -142,10 +145,14 @@ class PreVadSegmenter:
                 )
                 speech_end_seconds = end_frame / chunk.sample_rate
                 self._silence_after_speech_seconds = max(0.0, chunk_duration - speech_end_seconds)
-        elif self._pending_samples:
+        elif self._silence_after_speech_seconds is not None:
             self._silence_after_speech_seconds += chunk_duration
 
-        if self._pending_samples and self._silence_after_speech_seconds >= self._trailing_silence_seconds:
+        silence = self._silence_after_speech_seconds
+        if silence is not None and silence >= self._trailing_silence_seconds:
+            self.silence_boundary = silence > 0
+            if self.silence_boundary:
+                self._silence_after_speech_seconds = None
             flushed = self._flush_pending()
             if flushed is not None:
                 out.append(flushed)
@@ -153,6 +160,8 @@ class PreVadSegmenter:
         return out
 
     def finish(self) -> list[AudioChunk]:
+        self.silence_boundary = False
+        self._silence_after_speech_seconds = None
         flushed = self._flush_pending()
         return [flushed] if flushed is not None else []
 
@@ -203,7 +212,6 @@ class PreVadSegmenter:
         if not self._pending_samples or self._pending_start_time is None:
             self._pending_samples.clear()
             self._pending_start_time = None
-            self._silence_after_speech_seconds = 0.0
             return None
 
         merged = np.concatenate(self._pending_samples).astype(np.float32, copy=False)
@@ -214,5 +222,4 @@ class PreVadSegmenter:
         )
         self._pending_samples.clear()
         self._pending_start_time = None
-        self._silence_after_speech_seconds = 0.0
         return out
