@@ -58,12 +58,13 @@ def _score(ref, hyp):
     return dict(words=len(ref), edits=edits, deletions=deletions)
 
 
-def _formal_lag(formal):
+def _formal_lag(formal, corrections=0):
     # Future ASR timestamps (observed on ES2002b) are not low latency.
     values = [t - end for t, end in formal]
     invalid = sum(not np.isfinite(v) or v < 0 for v in values)
     stats = None
-    if values and not invalid:
+    # A corrected window boundary is not a measured speech end.
+    if values and not invalid and not corrections:
         stats = {f"p{p}": float(np.percentile(values, p)) for p in (50, 95)}
     return dict(invalid_formal_lags=invalid, formal_end_lag_s=stats)
 
@@ -113,7 +114,8 @@ async def _run(source, adapter, db, mode):
         raise RuntimeError("No formal segments to score")
     stats = dict(wall_s=wall, cpu_s=cpu, formal_events=len(formal),
                  first_formal_s=formal[0][0] if formal else None,
-                 **_formal_lag(formal),
+                 formal_timestamp_corrections=state.formal_timestamp_corrections,
+                 **_formal_lag(formal, state.formal_timestamp_corrections),
                  formal_windows_s=manager.formal_windows, preview_windows_s=manager.preview_windows,
                  first_preview_s=next(iter(previews.values()), None), previews=len(previews),
                  preview_attempts=state.fast_preview_attempts, preview_skips=state.fast_preview_skipped,

@@ -50,6 +50,23 @@ class TwoStageTests(unittest.TestCase):
         self.assertGreaterEqual(stats["first_formal_s"], 4)
         self.assertGreater(max(stats["formal_windows_s"]), max(stats["preview_windows_s"]))
 
+        self.assertEqual(stats["formal_timestamp_corrections"], 0)
+        self.assertIsNotNone(stats["formal_end_lag_s"])
+
+    def test_corrected_timestamps_withhold_lag_not_words(self):
+        class ASR:
+            def transcribe(self, samples, rate, **kwargs):
+                if len(samples) <= 3 * rate:
+                    return [ASRSegment(0, 1, "draft sentence", "en", 0.99)]
+                return [ASRSegment(1, 6, "First sentence.", "en", 0.99),
+                        ASRSegment(6, 8, "Last sentence.", "en", 0.99)]
+
+        hyp, stats = self._session(ASR(), 4)
+        self.assertEqual(hyp, ["first", "sentence", "last", "sentence"])
+        self.assertEqual(stats["formal_timestamp_corrections"], 2)
+        self.assertEqual(stats["invalid_formal_lags"], 0)
+        self.assertIsNone(stats["formal_end_lag_s"])
+
     def test_missing_preview_is_not_a_latency_win(self):
         class Silent:
             def transcribe(self, *args, **kwargs):
