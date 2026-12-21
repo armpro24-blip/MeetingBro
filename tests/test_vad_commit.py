@@ -73,3 +73,33 @@ class VadCommitTests(IsolatedAsyncioTestCase):
 
     async def test_gpu_keeps_confirmation_behavior(self):
         self.assertEqual(await self.stream_session(device="cuda"), [0, 0, 0, 0, 0])
+
+    async def test_final_partial_window_follows_held_sentence_even_when_repeated(self):
+        class Source:
+            sample_rate = 16000
+
+            async def stream(self):
+                samples = (0.03 * np.sin(np.arange(32000))).astype(np.float32)
+                yield AudioChunk(samples, self.sample_rate, 0)
+                yield AudioChunk(samples[:8000], self.sample_rate, 2)
+
+        asr = Mock()
+        asr.transcribe.side_effect = [
+            [ASRSegment(0, 1, "Try again.", "en", 0.95)],
+            [ASRSegment(0, 0.5, "Try again.", "en", 0.95)],
+        ]
+        notes = Mock(uses_offline_notes=True)
+        notes.summarize.return_value = "Agenda"
+        notes.finalize_meeting.return_value = {"final_summary": "Complete"}
+        manager = SessionManager(SessionConfig(
+            Source(), asr, notes, None, Mock(), audio_source_name="sample", fast_preview_enabled=False,
+            pre_vad_enabled=False, asr_early_flush_enabled=False, asr_accumulation_seconds=2,
+        ))
+        self.addCleanup(manager._shutdown_executors)
+        async with asyncio.timeout(5):
+            await manager._run()
+            events = [e.payload async for e in manager.events() if e.type == "transcript_segment"]
+        self.assertEqual(
+            [(s["start_time"], s["end_time"], s["text"]) for s in events],
+            [(0, 1, "Try again."), (2, 2.5, "Try again.")],
+        )
