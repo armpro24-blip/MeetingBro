@@ -73,6 +73,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const listRequest = useRef(0);
   const selection = useRef<{ id: string } | null>(null);
 
@@ -92,6 +93,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
 
   useLayoutEffect(() => {
     if (!open) return;
+    setDirty(false);
     setMeetings(null);
     setSelectedId(null);
     setDetail(null);
@@ -198,6 +200,14 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     [loadList],
   );
 
+  function canLeave() {
+    return !dirty || (!busy && window.confirm("Discard your unsaved transcript correction?"));
+  }
+
+  function close() {
+    if (canLeave()) onClose();
+  }
+
   if (!open) return null;
 
   const overview = detail ? pickOverview(detail.summaries) : null;
@@ -206,11 +216,11 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   const current = detail?.revisions.find(r => r.is_current);
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Meeting history" onClick={onClose}>
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Meeting history" onClick={close}>
       <div className="modal modal--history" onClick={(e) => e.stopPropagation()}>
         <div className="modal__header">
           <h2>Meeting history</h2>
-          <button type="button" className="modal__close" onClick={onClose} aria-label="Close">×</button>
+          <button type="button" className="modal__close" onClick={close} aria-label="Close">×</button>
         </div>
         <div className="modal__body history__body">
           <div className="history__list">
@@ -230,7 +240,11 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   className={`history__item${selectedId === m.id ? " selected" : ""}`}
                   disabled={busy}
                   aria-pressed={selectedId === m.id}
-                  onClick={() => openDetail(m.id)}
+                  onClick={() => {
+                    if (!canLeave()) return;
+                    setDirty(false);
+                    openDetail(m.id);
+                  }}
                 >
                   <span className="history__item-title">{m.title || "(no transcript yet)"}</span>
                   <span className="history__item-meta">
@@ -251,13 +265,14 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
               <>
                 <div className="history__detail-actions">
                   {finished && corrected && !current && (
-                    <button type="button" disabled={busy} onClick={refreshFinalNotes}>
+                    <button type="button" disabled={busy || dirty} onClick={refreshFinalNotes}>
                       Update final notes offline
                     </button>
                   )}
-                  <button type="button" onClick={() => onExport(selectedId)} disabled={busy}>Export</button>
-                  <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy}>Delete</button>
+                  <button type="button" onClick={() => onExport(selectedId)} disabled={busy || dirty}>Export</button>
+                  <button type="button" className="history__delete" onClick={() => onDelete(selectedId)} disabled={busy || dirty}>Delete</button>
                 </div>
+                {dirty && <p role="status">Save or cancel your transcript correction before using meeting actions.</p>}
                 {corrected && (
                   <p role="status">Original summaries, notes and translations may be out of date. Offline updates use saved corrections and appear only in History.</p>
                 )}
@@ -274,7 +289,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                   </details>
                 ))}
                 <TranscriptSearch key={selectedId} segments={detail.transcript} busy={busy}
-                  onSave={finished ? saveCorrection : undefined} />
+                  onDirtyChange={setDirty} onSave={finished ? saveCorrection : undefined} />
                 {overview && (
                   <section className="history__section">
                     <h3>{corrected || detail.revisions.length ? "Original summary" : "Summary"}</h3>
