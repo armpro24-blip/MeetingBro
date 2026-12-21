@@ -81,7 +81,8 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
     const translations = Object.entries(segment.translations).filter(([, text]) =>
       text.trim() && (!pattern || pattern.test(text))
     );
-    if (pattern && !translations.length && !pattern.test(segment.text)) return null;
+    if (pattern && !translations.length && !pattern.test(segment.text) &&
+        !pattern.test(segment.original_text ?? "")) return null;
 
     return (
       <article key={segment.id}>
@@ -118,7 +119,7 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
         )}
         {segment.original_text != null && (
           <>
-            <p dir="auto"><b>Original:</b> {segment.original_text}</p>
+            <p dir="auto"><b>Original:</b> {highlight(segment.original_text, pattern)}</p>
             {onSave && !edit && (
               <button type="button" disabled={busy} onClick={() => save(segment.id, null)}>Restore original</button>
             )}

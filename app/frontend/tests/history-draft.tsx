@@ -49,6 +49,9 @@ async function run() {
     <HistoryModal open onClose={() => { closed = true; }} />
   ));
   await click(".history__item");
+  const search = document.querySelector<HTMLInputElement>('[role="search"] input')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "monday");
+  await act(async () => { search.dispatchEvent(new Event("input", { bubbles: true })); });
   await edit("Tuesday");
   checkActions(true);
   for (const target of [".modal-overlay", ".modal__close", ".history__item", ".history__item:last-child"]) {
@@ -62,7 +65,12 @@ async function run() {
   }
   failSave = false;
   await click("Save");
-  if (editor() || !document.body.innerText.includes("Tuesday")) throw Error("Retry failed");
+  const result = document.querySelector("article");
+  if (editor() || !result?.textContent?.includes("Tuesday") || search.value !== "monday" ||
+      result.querySelector("mark")?.textContent !== "Monday") {
+    throw Error("Saved correction not found and highlighted by original wording");
+  }
+  await click("Clear");
   checkActions(false);
   await edit("Wednesday");
   checkActions(true);
