@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptSegment } from "../types";
 import "./TranscriptSearch.css";
 
@@ -77,15 +77,20 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
 
   // Capture literal matches so split preserves the original casing and punctuation.
   const literal = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = literal ? new RegExp("(" + literal + ")", "iu") : null;
-  const results = segments.flatMap((segment) => {
+  const pattern = useMemo(() => literal ? new RegExp("(" + literal + ")", "iu") : null, [literal]);
+  const results = useMemo(() => segments.flatMap((segment) => {
     const translations = Object.entries(segment.translations).filter(([, text]) =>
       text.trim() && (!pattern || pattern.test(text))
     );
     if (pattern && !translations.length && !pattern.test(segment.text) &&
         !pattern.test(segment.original_text ?? "")) return [];
-    return [{ segment, translations }];
-  });
+    return [{
+      segment,
+      text: highlight(segment.text, pattern),
+      original: segment.original_text == null ? null : highlight(segment.original_text, pattern),
+      translations: translations.map(([language, text]) => ({ language, text: highlight(text, pattern) })),
+    }];
+  }), [segments, pattern]);
   const current = Math.min(position, results.length - 1);
   const currentId = results[current]?.segment.id;
   const canNavigate = pattern && results.length > 1 && !edit && !busy;
@@ -100,7 +105,7 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
 
   if (!segments.length) return <p className="transcript-search">No transcript for this meeting.</p>;
 
-  const articles = results.map(({ segment, translations }, index) => {
+  const articles = results.map(({ segment, text, original, translations }, index) => {
     const selected = !!pattern && index === current;
     return (
       <article key={segment.id} ref={selected ? active : null} aria-current={selected || undefined}>
@@ -133,20 +138,20 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
             </button>
           </>
         ) : (
-          <p dir="auto">{highlight(segment.text, pattern)}</p>
+          <p dir="auto">{text}</p>
         )}
         {segment.original_text != null && (
           <>
-            <p dir="auto"><b>Original:</b> {highlight(segment.original_text, pattern)}</p>
+            <p dir="auto"><b>Original:</b> {original}</p>
             {onSave && !edit && (
               <button type="button" disabled={busy} onClick={() => save(segment.id, null)}>Restore original</button>
             )}
           </>
         )}
         {error?.id === segment.id && <p role="alert">{error.message}</p>}
-        {translations.map(([language, text]) => (
+        {translations.map(({ language, text }) => (
           <p key={language} lang={language} dir="auto">
-            <b>{language.toUpperCase()}</b> {highlight(text, pattern)}
+            <b>{language.toUpperCase()}</b> {text}
           </p>
         ))}
       </article>
