@@ -5,7 +5,22 @@ import zipfile
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from score_ami import TimedWord, overlap_diagnostics, score, timed_reference
+from score_ami import TimedWord, overlap_alignment, overlap_diagnostics, score, timed_reference
+
+
+@pytest.mark.parametrize("hypothesis, matches, deleted, inserted, replaced", [
+    (["extra", "one", "two", "three", "alone"], 3, 0, 1, 0),
+    (["one", "wrong", "three", "alone"], 2, 0, 0, 1),
+    (["one", "three", "alone"], 2, 1, 0, 0),
+    (["alone"], 0, 3, 0, 0),
+])
+def test_exact_overlap_matches(hypothesis, matches, deleted, inserted, replaced):
+    words = [TimedWord(0, "A", "One-two", 2), TimedWord(1, "B", "three", 3),
+             TimedWord(3, "B", "alone", 4)]
+    assert overlap_alignment(words, hypothesis) == dict(
+        words=4, overlap_words=3, nonoverlap_words=1, overlap_matches=matches,
+        overlap_deletions=deleted, nonoverlap_deletions=0, deletions=deleted,
+        insertions=inserted, substitutions=replaced, edits=deleted + inserted + replaced)
 
 
 def test_interleaved_speakers_and_word_edits(tmp_path):

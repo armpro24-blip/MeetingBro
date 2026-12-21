@@ -43,8 +43,8 @@ def timed_reference(archive, meeting) -> tuple[int, list[TimedWord]]:
     return speakers, words
 
 
-def overlap_diagnostics(words: list[TimedWord], hypothesis: list[str]) -> dict[str, int]:
-    """Align timed words to normalized hypothesis tokens; count deletions by overlap."""
+def overlap_alignment(words: list[TimedWord], hypothesis: list[str]) -> dict[str, int]:
+    """Count exact matches and errors in one onset-ordered minimum-edit alignment."""
     words = sorted(words, key=lambda w: (w.start, w.speaker))
     active = []
     overlaps = set()
@@ -84,21 +84,33 @@ def overlap_diagnostics(words: list[TimedWord], hypothesis: list[str]) -> dict[s
                 row[j] = insertion
 
     i, j = len(reference), n
-    deletions = overlap_deletions = 0
+    deletions = overlap_deletions = overlap_matches = 0
     while i:
         step = trace[i - 1][j] if j else deletion
         if step == deletion:
             deletions += 1
             overlap_deletions += reference[i - 1][1]
+        elif step != insertion and reference[i - 1][0] == hypothesis[j - 1]:
+            overlap_matches += reference[i - 1][1]
         if step != insertion:
             i -= 1
         if step != deletion:
             j -= 1
     overlap_words = sum(flag for _, flag in reference)
-    return dict(edits=costs[n], overlap_words=overlap_words,
+    insertions = n - len(reference) + deletions
+    return dict(words=len(reference), edits=costs[n], overlap_words=overlap_words,
+                overlap_matches=overlap_matches, insertions=insertions, deletions=deletions,
+                substitutions=costs[n] - deletions - insertions,
                 nonoverlap_words=len(reference) - overlap_words,
                 overlap_deletions=overlap_deletions,
                 nonoverlap_deletions=deletions - overlap_deletions)
+
+
+def overlap_diagnostics(words: list[TimedWord], hypothesis: list[str]) -> dict[str, int]:
+    """Return the original deletion-only diagnostic fields."""
+    counts = overlap_alignment(words, hypothesis)
+    return {key: counts[key] for key in ("edits", "overlap_words", "nonoverlap_words",
+                                         "overlap_deletions", "nonoverlap_deletions")}
 
 
 def score(archive, meeting, segments, *, diagnostics=False):

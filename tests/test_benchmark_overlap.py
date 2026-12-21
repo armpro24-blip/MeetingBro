@@ -1,0 +1,41 @@
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import benchmark_overlap as bench
+
+
+def test_only_long_context_changes_cap_and_only_filter_changes_audio(monkeypatch):
+    ba = SimpleNamespace(Storage=Mock())
+    monkeypatch.setitem(sys.modules, "benchmark_long_meeting", SimpleNamespace(ba=ba))
+    session = AsyncMock(return_value=([], {}))
+    monkeypatch.setattr(bench.hard, "_session", session)
+    samples = np.array([1, 1, -1], dtype=np.float32)
+    adapter = object()
+    assert set(bench.MODES) == {"baseline", "pre_emphasis", "offline8"}
+    for mode in bench.MODES:
+        bench._decode(samples, adapter, mode)
+        audio, model, preview, setting, _ = session.await_args.args
+        assert model is adapter and preview is None
+        assert setting == ("offline8" if mode == "offline8" else "offline4")
+        expected = bench.pre_emphasis(samples) if mode == "pre_emphasis" else samples
+        np.testing.assert_array_equal(audio, expected)
+
+
+def test_disjoint_clips():
+    starts = sorted(s for split in bench.SPLITS.values() for s in split)
+    assert all(b - a >= 15 for a, b in zip(starts, starts[1:]))
+    assert max(bench.SPLITS["heavy"]) + 15 <= 900 <= min(bench.SPLITS["held"])
+
+
+def test_pre_emphasis_preserves_baseline_and_energy():
+    samples = np.array([1, 1, -1], dtype=np.float32)
+    result = bench.pre_emphasis(samples)
+    np.testing.assert_array_equal(samples, [1, 1, -1])
+    np.testing.assert_allclose(result / result[0], [1, 0.2, -1.8], atol=1e-6)
+    np.testing.assert_allclose(np.linalg.norm(result), np.linalg.norm(samples), rtol=1e-6)
+    np.testing.assert_array_equal(bench.pre_emphasis(np.zeros(3)), np.zeros(3))
