@@ -454,6 +454,7 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for how to set up a development envir
 | [docs/faq.md](docs/faq.md) | Frequently asked questions |
 | [docs/roadmap.md](docs/roadmap.md) | Development roadmap |
 | [docs/optimization-2026-06.md](docs/optimization-2026-06.md) | 2026-06 accuracy + latency optimization report (what shipped, what didn't, and why) |
+| [Overlapping speech](docs/benchmarks/overlap.md) | Compare missed words and insertions across three offline settings |
 | [Two-stage caption experiment](docs/benchmarks/two-stage.md) | Preview timing, formal lag and deletion counts by speaker overlap |
 | [Speech detection and accuracy](docs/benchmarks/buffered-speech.md) | Full replay, missed words, caption delays and Whisper vs Qwen3 |
 | [38-minute meeting on CPU](docs/benchmarks/long-meeting.md) | Word errors, formal caption delays and memory use on one full AMI session |
