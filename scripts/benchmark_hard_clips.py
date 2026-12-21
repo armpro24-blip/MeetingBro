@@ -33,7 +33,7 @@ async def _session(samples, whisper, qwen, mode, db):
 
     paced = not mode.startswith("offline")
     preview = qwen if mode == "enhanced" else None
-    cap = 8 if mode == "offline8" else 4
+    cap = {"offline6": 6, "offline8": 8}.get(mode, 4)
 
     class Source(ba.AudioSource):
         sample_rate = ba.TARGET_SR

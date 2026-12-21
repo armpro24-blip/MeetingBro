@@ -17,17 +17,20 @@ def test_only_long_context_changes_cap_and_only_filter_changes_audio(monkeypatch
     samples = np.array([1, 1, -1], dtype=np.float32)
     adapter = object()
     assert set(bench.MODES) == {"baseline", "pre_emphasis", "offline8"}
-    for mode in bench.MODES:
+    assert set(bench.EXPERIMENTS) == {"offline6", "pre_emphasis8"}
+    for mode in bench.MODES + bench.EXPERIMENTS:
         bench._decode(samples, adapter, mode)
         audio, model, preview, setting, _ = session.await_args.args
         assert model is adapter and preview is None
-        assert setting == ("offline8" if mode == "offline8" else "offline4")
-        expected = bench.pre_emphasis(samples) if mode == "pre_emphasis" else samples
+        assert setting == ("offline" + mode[-1] if mode[-1].isdigit() else "offline4")
+        expected = bench.pre_emphasis(samples) if mode.startswith("pre_emphasis") else samples
         np.testing.assert_array_equal(audio, expected)
 
 
 def test_disjoint_clips():
-    starts = sorted(s for split in bench.SPLITS.values() for s in split)
+    fresh = [s for split in bench.VALIDATION.values() for s in split]
+    starts = sorted(fresh + [s for split in bench.SPLITS.values() for s in split])
+    assert all(abs(a - b) >= 15 for a in fresh for split in bench.hard.SPLITS.values() for b in split)
     assert all(b - a >= 15 for a, b in zip(starts, starts[1:]))
     assert max(bench.SPLITS["heavy"]) + 15 <= 900 <= min(bench.SPLITS["held"])
 
