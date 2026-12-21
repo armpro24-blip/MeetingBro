@@ -12,6 +12,22 @@
   padding: 4px 0;
 }
 
+.history__summary .excerpt-time {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #006a62;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.history__summary .excerpt-time:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.transcript-search .excerpt-source,
 .transcript-search article[aria-current] {
   background: #e4f5f2;
   border-top-color: var(--accent);

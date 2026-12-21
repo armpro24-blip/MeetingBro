@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { TranscriptSearch } from "./TranscriptSearch";
+import { TranscriptSearch, type TranscriptHandle } from "./TranscriptSearch";
 import {
   correctTranscript,
   deleteMeeting,
@@ -65,6 +65,44 @@ function pickOverview(summaries: SummarySnapshot[]): SummarySnapshot | null {
   return summaries.at(-1) ?? null;
 }
 
+// Match heuristic.py's one-decimal format, including Python's ties to even.
+function timestamp(seconds: number) {
+  return seconds % 1 === 0.25 ? Math.floor(seconds) + ".2" : seconds.toFixed(1);
+}
+
+function sentences(text: string) {
+  return text.split(/(?<=[.!?])\s+|(?<=[。！？])|\n+/u).map(s => s.trim()).filter(Boolean);
+}
+
+function findSource(segments: TranscriptSegment[], start: string, end: string, quote: string) {
+  if (Array.from(quote).length > 200) return; // Truncated excerpts aren't exact.
+  let source: TranscriptSegment[] | undefined;
+  for (const [i, first] of segments.entries()) {
+    if (timestamp(first.start_time) !== start) continue;
+    const parts = sentences(first.text);
+    if (timestamp(first.end_time) === end && parts.includes(quote)) {
+      if (source) return;
+      source = [first];
+    }
+    // Offline notes can join an unfinished action to the next segment.
+    const next = segments[i + 1];
+    if (!next || timestamp(next.end_time) !== end || first.speaker_id !== next.speaker_id ||
+        first.quality !== "ok" || next.quality !== "ok" ||
+        next.start_time < first.end_time || next.start_time - first.end_time > 1) continue;
+    const head = parts.at(-1);
+    const tail = sentences(next.text)[0];
+    if (!head || !tail) continue;
+    const separator = /\p{Script=Han}$/u.test(head) && /^\p{Script=Han}/u.test(tail) ? "" : " ";
+    if (quote === head + separator + tail) {
+      if (source) return;
+      source = [first, next];
+    }
+  }
+  return source;
+}
+
+const noteHeading = /^## (Possible decisions|Possible follow-ups|Discussion excerpts|Mögliche Entscheidungen|Mögliche nächste Schritte|Gesprächsauszüge|可能的决策|可能的跟进事项|讨论摘录)$/;
+
 export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalProps) {
   const [meetings, setMeetings] = useState<MeetingListItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -74,6 +112,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const transcript = useRef<TranscriptHandle>(null);
   const listRequest = useRef(0);
   const selection = useRef<{ id: string } | null>(null);
 
@@ -208,6 +247,21 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
     if (canLeave()) onClose();
   }
 
+  function excerpts(content: string, ids?: string[]) {
+    let inSection = false;
+    return content.split(/\r?\n/).map((line, index) => {
+      const match = inSection && /^- (\[(\d+\.\d)-(\d+\.\d)\]) (.+)$/u.exec(line);
+      if (!match) inSection = noteHeading.test(line);
+      const source = match && detail && findSource(detail.transcript, match[2], match[3], match[4]);
+      const grounded = source && (!ids?.length || source.every(s => ids.includes(s.id)));
+      return <span key={index}>{index > 0 && "\n"}{match && grounded ? (
+        <>- <button type="button" className="excerpt-time" disabled={busy || dirty}
+          title="Show in transcript" aria-label={"Show in transcript " + match[1]}
+          onClick={() => transcript.current?.showSource(source)}>{match[1]}</button> {match[4]}</>
+      ) : line}</span>;
+    });
+  }
+
   if (!open) return null;
 
   const overview = detail ? pickOverview(detail.summaries) : null;
@@ -279,7 +333,7 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                 {current && (
                   <section className="history__section">
                     <h3>Updated final notes · Offline</h3>
-                    <p className="history__summary">{current.content}</p>
+                    <p className="history__summary">{excerpts(current.content)}</p>
                   </section>
                 )}
                 {detail.revisions.filter(r => !r.is_current).map(r => (
@@ -288,12 +342,15 @@ export function HistoryModal({ open, onClose, currentMeetingId }: HistoryModalPr
                     <p className="history__summary">{r.content}</p>
                   </details>
                 ))}
-                <TranscriptSearch key={selectedId} segments={detail.transcript} busy={busy}
+                <TranscriptSearch ref={transcript} key={selectedId} segments={detail.transcript} busy={busy}
                   onDirtyChange={setDirty} onSave={finished ? saveCorrection : undefined} />
                 {overview && (
                   <section className="history__section">
                     <h3>{corrected || detail.revisions.length ? "Original summary" : "Summary"}</h3>
-                    <p className="history__summary">{overview.content}</p>
+                    <p className="history__summary">
+                      {!corrected && overview.summary_type === "final_summary"
+                        ? excerpts(overview.content, overview.source_segment_ids) : overview.content}
+                    </p>
                   </section>
                 )}
                 {detail.notes.length > 0 && (

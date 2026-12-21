@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptSegment } from "../types";
 import "./TranscriptSearch.css";
 
@@ -23,8 +23,15 @@ interface TranscriptSearchProps {
   busy?: boolean;
 }
 
+export interface TranscriptHandle {
+  showSource: (source: TranscriptSegment[]) => void;
+}
+
 /** Search locally, counting each matching segment once. */
-export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: TranscriptSearchProps) {
+export const TranscriptSearch = forwardRef<TranscriptHandle, TranscriptSearchProps>(function TranscriptSearch(
+  { segments, onSave, onDirtyChange, busy }, ref
+) {
+  const [source, setSource] = useState<TranscriptSegment[]>([]);
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState(0);
   const active = useRef<HTMLElement>(null);
@@ -35,11 +42,24 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
   const [feedback, setFeedback] = useState<{ id: string; message: string } | null>(null);
 
   function changeQuery(value: string) {
+    setSource([]);
     setQuery(value);
     setPosition(0);
     attempt.current++;
     setFeedback(null);
   }
+
+  useImperativeHandle(ref, () => ({
+    showSource(rows) {
+      if (busy) return;
+      if (edit) {
+        if (segments.find(s => s.id === edit.id)?.text !== edit.text) return;
+        finishEdit();
+      }
+      changeQuery("");
+      setSource([...rows]); // Repeat clicks must refocus and scroll the same source.
+    },
+  }));
 
   function finishEdit() {
     setEdit(null);
@@ -49,6 +69,7 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
 
   async function save(id: string, text: string | null) {
     if (!onSave) return;
+    setSource([]);
     setError(null);
     attempt.current++;
     setFeedback(null);
@@ -96,8 +117,9 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
   const canNavigate = pattern && results.length > 1 && !edit && !busy;
 
   useLayoutEffect(() => {
-    active.current?.scrollIntoView({ block: "nearest" });
-  }, [query, currentId]);
+    if (source.length) active.current?.focus({ preventScroll: true });
+    active.current?.scrollIntoView({ block: source.length ? "center" : "nearest" });
+  }, [query, currentId, source]);
 
   function move(step: number) {
     setPosition((current + step + results.length) % results.length);
@@ -106,15 +128,16 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
   if (!segments.length) return <p className="transcript-search">No transcript for this meeting.</p>;
 
   const articles = results.map(({ segment, text, original, translations }, index) => {
-    const selected = !!pattern && index === current;
+    const selected = pattern ? index === current : segment === source[0];
     return (
-      <article key={segment.id} ref={selected ? active : null} aria-current={selected || undefined}>
+      <article key={segment.id} ref={selected ? active : null} tabIndex={selected ? -1 : undefined}
+        aria-current={selected || undefined} className={source.includes(segment) ? "excerpt-source" : undefined}>
         <header>
           <span>{elapsed(segment.start_time)}</span>
           {segment.speaker_id}
           <button type="button" disabled={busy} onClick={() => copy(segment)}>Copy quote</button>
           {onSave && !edit && (
-            <button type="button" disabled={busy} onClick={() => setEdit({ id: segment.id, text: segment.text })}>
+            <button type="button" disabled={busy} onClick={() => { setSource([]); setEdit({ id: segment.id, text: segment.text }); }}>
               Edit
             </button>
           )}
@@ -200,4 +223,4 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
       {articles}
     </div>
   );
-}
+});
