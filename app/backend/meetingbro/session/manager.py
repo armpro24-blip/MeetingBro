@@ -9,7 +9,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import AsyncIterator, Awaitable, Callable, Optional
 
@@ -296,6 +296,7 @@ class _State:
     fast_preview_inflight: bool = False
     fast_preview_segment: Optional[TranscriptSegment] = None
     preview_continued_during_formal: int = 0
+    formal_timestamp_corrections: int = 0
     last_emitted_end_time: Optional[float] = None
     preview_stale_suppressed: int = 0
     preview_alignment_compared: int = 0
@@ -2952,10 +2953,18 @@ class SessionManager:
                     phase="retry",
                 )
                 self._log_retry_outcome(segments, retry_segments)
-                return retry_segments
-            if has_retry_candidates and retry_reason:
+                segments = retry_segments
+            elif has_retry_candidates and retry_reason:
                 logger.info("adaptive load shedding: skipping retry (%s)", retry_reason)
-            return segments
+            # Whisper can timestamp text beyond the supplied samples. Keep that
+            # text at the window boundary without inventing a speech duration.
+            bounded = []
+            for seg in segments:
+                if seg.end_time > audio_seconds:
+                    self._state.formal_timestamp_corrections += 1
+                    seg = replace(seg, start_time=min(seg.start_time, audio_seconds), end_time=audio_seconds)
+                bounded.append(seg)
+            return bounded
         finally:
             self._state.asr_inflight_start_wall_time = None
             self._state.asr_inflight_audio_seconds = None

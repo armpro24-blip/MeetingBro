@@ -19,6 +19,32 @@ class Burst:
 
 
 class SessionBacklogTests(IsolatedAsyncioTestCase):
+    async def test_formal_times_stay_within_each_input_window(self):
+        asr = Mock()
+        asr.transcribe.side_effect = [
+            [ASRSegment(0.25, 2.5, 'First topic.', 'en', 0.98)],
+            [ASRSegment(1, 5, 'Second topic.', 'en', 0.98)],
+            [ASRSegment(8, 9, 'Final topic.', 'en', 0.98)],
+        ]
+        storage = Mock()
+        notes = Mock(uses_offline_notes=True)
+        notes.summarize.return_value = 'Topics'
+        notes.finalize_meeting.return_value = {'final_summary': 'Complete'}
+        manager = SessionManager(SessionConfig(
+            Burst(), asr, notes, None, storage, audio_chunk_seconds=1,
+            audio_source_name='sample', asr_accumulation_seconds=3, asr_early_flush_enabled=False,
+            asr_overlap_seconds=0.5, pre_vad_enabled=False, fast_preview_enabled=False,
+        ))
+        self.addCleanup(manager._shutdown_executors)
+        await asyncio.wait_for(manager._run(), timeout=5)
+
+        # Seven seconds: two three-second windows and a one-second final flush.
+        expected = [('First topic.', 0.25, 2.5), ('Second topic.', 3.5, 6), ('Final topic.', 7, 7)]
+        saved = [call.args[0] for call in storage.insert_segment.call_args_list]
+        events = [e.payload async for e in manager.events() if e.type == 'transcript_segment']
+        self.assertCountEqual([(s.text, s.start_time, s.end_time) for s in saved], expected)
+        self.assertCountEqual([(e['text'], e['start_time'], e['end_time']) for e in events], expected)
+
     async def test_end_marker_does_not_evict_audio(self):
         for capacity, lost in [(7, 0), (6, 1)]:
             with self.subTest(capacity=capacity):
