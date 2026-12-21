@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { TranscriptSegment } from "../types";
 import "./TranscriptSearch.css";
 
@@ -26,6 +26,8 @@ interface TranscriptSearchProps {
 /** Search locally, counting each matching segment once. */
 export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: TranscriptSearchProps) {
   const [query, setQuery] = useState("");
+  const [position, setPosition] = useState(0);
+  const active = useRef<HTMLElement>(null);
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -34,6 +36,7 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
 
   function changeQuery(value: string) {
     setQuery(value);
+    setPosition(0);
     attempt.current++;
     setFeedback(null);
   }
@@ -72,20 +75,35 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
     }
   }
 
-  if (!segments.length) return <p className="transcript-search">No transcript for this meeting.</p>;
-
   // Capture literal matches so split preserves the original casing and punctuation.
   const literal = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = literal ? new RegExp("(" + literal + ")", "iu") : null;
-  const results = segments.map((segment) => {
+  const results = segments.flatMap((segment) => {
     const translations = Object.entries(segment.translations).filter(([, text]) =>
       text.trim() && (!pattern || pattern.test(text))
     );
     if (pattern && !translations.length && !pattern.test(segment.text) &&
-        !pattern.test(segment.original_text ?? "")) return null;
+        !pattern.test(segment.original_text ?? "")) return [];
+    return [{ segment, translations }];
+  });
+  const current = Math.min(position, results.length - 1);
+  const currentId = results[current]?.segment.id;
+  const canNavigate = pattern && results.length > 1 && !edit && !busy;
 
+  useLayoutEffect(() => {
+    active.current?.scrollIntoView({ block: "nearest" });
+  }, [query, currentId]);
+
+  function move(step: number) {
+    setPosition((current + step + results.length) % results.length);
+  }
+
+  if (!segments.length) return <p className="transcript-search">No transcript for this meeting.</p>;
+
+  const articles = results.map(({ segment, translations }, index) => {
+    const selected = !!pattern && index === current;
     return (
-      <article key={segment.id}>
+      <article key={segment.id} ref={selected ? active : null} aria-current={selected || undefined}>
         <header>
           <span>{elapsed(segment.start_time)}</span>
           {segment.speaker_id}
@@ -133,31 +151,48 @@ export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: Tran
         ))}
       </article>
     );
-  }).filter(Boolean);
+  });
 
   return (
     <div className="transcript-search">
-      <div role="search">
-        <input
-          ref={input}
-          disabled={!!edit || busy}
-          aria-label="Search transcript and translations"
-          placeholder="Search transcript and translations"
-          value={query}
-          onChange={(event) => changeQuery(event.target.value)}
-        />
-        {query && (
-          <button type="button" disabled={!!edit || busy} onClick={() => { changeQuery(""); input.current?.focus(); }}>
-            Clear
-          </button>
-        )}
+      <div className="transcript-tools">
+        <div role="search">
+          <input
+            ref={input}
+            disabled={!!edit || busy}
+            aria-label="Search transcript and translations"
+            placeholder="Search transcript and translations"
+            value={query}
+            onKeyDown={(event) => {
+              if (canNavigate && event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                move(event.shiftKey ? -1 : 1);
+              }
+            }}
+            onChange={(event) => changeQuery(event.target.value)}
+          />
+          {pattern && results.length > 1 && (
+            <>
+              <button type="button" disabled={!canNavigate} aria-label="Previous match"
+                title="Previous match (Shift+Enter)" onClick={() => move(-1)}>&uarr;</button>
+              <button type="button" disabled={!canNavigate} aria-label="Next match"
+                title="Next match (Enter)" onClick={() => move(1)}>&darr;</button>
+            </>
+          )}
+          {query && (
+            <button type="button" disabled={!!edit || busy} onClick={() => { changeQuery(""); input.current?.focus(); }}>
+              Clear
+            </button>
+          )}
+        </div>
+        <small role="status">
+          {pattern && results.length > 0 && (current + 1) + " of "}
+          {results.length
+            ? results.length + (results.length === 1 ? " segment" : " segments") + (pattern ? " found" : "")
+            : "No matches. Try a different phrase."}
+        </small>
       </div>
-      <small role="status">
-        {results.length
-          ? results.length + (results.length === 1 ? " segment" : " segments") + (pattern ? " found" : "")
-          : "No matches. Try a different phrase."}
-      </small>
-      {results}
+      {articles}
     </div>
   );
 }

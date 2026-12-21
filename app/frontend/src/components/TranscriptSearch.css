@@ -5,6 +5,18 @@
   overflow-wrap: anywhere;
 }
 
+.transcript-tools {
+  position: sticky;
+  top: 0;
+  background: white;
+  padding: 4px 0;
+}
+
+.transcript-search article[aria-current] {
+  background: #e4f5f2;
+  border-top-color: var(--accent);
+}
+
 .transcript-search [role="search"],
 .transcript-search header {
   display: flex;
@@ -68,6 +80,7 @@
 }
 
 .transcript-search article {
+  scroll-margin-top: 80px;
   padding: 10px 0;
   border-top: 1px solid #dae7e6;
 }
