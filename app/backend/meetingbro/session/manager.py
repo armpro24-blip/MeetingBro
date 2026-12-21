@@ -2432,6 +2432,9 @@ class SessionManager:
                                 asr_buf_start + asr_seg.end_time,
                             ),
                         )
+                        # Commit the earlier sentence first, but only after the
+                        # repetition check so a distinct repeat survives.
+                        await self._flush_preview_candidate()
                         if self._state.pending_segments:
                             await self._drain_non_mergeable_pending_segments(seg)
                         seg = self._consume_pending_segment(seg)
