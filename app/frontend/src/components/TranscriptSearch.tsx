@@ -19,11 +19,12 @@ function highlight(text: string, pattern: RegExp | null) {
 interface TranscriptSearchProps {
   segments: TranscriptSegment[];
   onSave?: (id: string, text: string | null) => Promise<void>;
+  onDirtyChange?: (dirty: boolean) => void;
   busy?: boolean;
 }
 
 /** Search locally, counting each matching segment once. */
-export function TranscriptSearch({ segments, onSave, busy }: TranscriptSearchProps) {
+export function TranscriptSearch({ segments, onSave, onDirtyChange, busy }: TranscriptSearchProps) {
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
@@ -37,6 +38,12 @@ export function TranscriptSearch({ segments, onSave, busy }: TranscriptSearchPro
     setFeedback(null);
   }
 
+  function finishEdit() {
+    setEdit(null);
+    setError(null);
+    onDirtyChange?.(false);
+  }
+
   async function save(id: string, text: string | null) {
     if (!onSave) return;
     setError(null);
@@ -44,7 +51,7 @@ export function TranscriptSearch({ segments, onSave, busy }: TranscriptSearchPro
     setFeedback(null);
     try {
       await onSave(id, text);
-      setEdit(null);
+      finishEdit();
     } catch (err) {
       setError({ id, message: `Could not save correction: ${(err as Error).message}` });
     }
@@ -94,11 +101,15 @@ export function TranscriptSearch({ segments, onSave, busy }: TranscriptSearchPro
           <>
             <textarea autoFocus aria-label="Correct transcript" dir="auto" rows={3}
               value={edit.text} disabled={busy}
-              onChange={(event) => setEdit({ ...edit, text: event.target.value })} />
+              onChange={(event) => {
+                const text = event.target.value;
+                setEdit({ ...edit, text });
+                onDirtyChange?.(text !== segment.text);
+              }} />
             <button type="button" disabled={busy || !edit.text.trim()} onClick={() => save(segment.id, edit.text)}>
               Save
             </button>{" "}
-            <button type="button" disabled={busy} onClick={() => { setEdit(null); setError(null); }}>
+            <button type="button" disabled={busy} onClick={finishEdit}>
               Cancel
             </button>
           </>
