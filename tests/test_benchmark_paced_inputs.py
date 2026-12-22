@@ -54,6 +54,24 @@ def test_gate_shares_only_the_arrived_pair_and_rejoins_mix(monkeypatch):
     assert flags == [False, True, False]
 
 
+def test_context_uses_past_audio_but_only_routes_current_overlap(monkeypatch):
+    seen = []
+
+    def spans(self, x, rate):
+        seen.append((self._threshold, list(x[::BLOCK])))
+        return [SpeechSpan(0, BLOCK)]
+
+    monkeypatch.setattr(paced.bench.SileroSpeechDetector, "detect", spans)
+    audio = np.repeat([.1, .2, .3], BLOCK)
+    flags = []
+    primary, secondary = routes(audio, audio, audio, flags, "context")
+    for i in range(0, len(audio), BLOCK):
+        primary(i)
+        secondary(i)
+    assert flags == [True, False, False]
+    assert seen == [(0.30, pair) for pair in ([.1], [.1, .2], [.2, .3]) for _ in range(2)]
+
+
 def test_boundary_word_is_scored_once_by_midpoint():
     words = [TimedWord(10, "mic", "yes", 10.5), TimedWord(10.5, "remote", "no", 11),
              TimedWord(10.8, "mic", "why", 11)]
