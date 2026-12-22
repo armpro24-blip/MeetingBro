@@ -47,6 +47,23 @@ The 2,279.75 s recording took 2,279.80 s to replay. All 3,040 blocks arrived wit
 
 **Where words went missing.** A temporary trace recorded the source intervals retained by pre-VAD and the text returned by 284 formal recognition windows before session filtering. Of the 1,520 deleted words, pre-VAD retained the whole annotated interval for 1,253, part for 241 and none for 26. Aligning the window outputs against the same reference found 1,514 of the same deletions, including 1,247 with full pre-VAD coverage. Most omissions were already present at recognition output. These counts cannot separate Whisper’s internal speech detection from decoding or resolve ambiguous matches between speakers. The window outputs had 156 insertions versus 151 in saved text.
 
+## Overlapping speech: does a second decoding path help?
+
+**Keep beam size 1.** Beam size 2 recovered seven more exact matches among 132 overlapping words. Six came from the clip at 405 s. On the paced overlap clip, the first formal caption arrived 0.27 s later and peak backlog rose from 0.75 to 1.50 s.
+
+In the previous paced trace, 809 of 813 overlap deletions were already missing from the recognition output. Pre-VAD retained the whole annotated interval for 726 of those 809. We then checked Whisper’s internal voice filter on three 15 s overlap clips. It kept all 705,088 formal input frames, and the normalized decoder output matched the saved text exactly. At most 14 reference words across the clips lacked full pre-VAD or clip coverage. So at least 66 of 80 baseline overlap deletions occurred with the annotated audio present. This points to recognition of the mixed voices rather than trimming or session filtering on these clips.
+
+| Clip starts (s) | Overlap matches | Overlap deletions | All errors / words | Insertions |
+|---|---:|---:|---:|---:|
+| Accelerated overlap 405, 420 | 21 → 27 | 54 → 47 | 91 → 82 / 158 | 4 → 4 |
+| Accelerated controls 825, 780 | — | — | 19 → 17 / 123 | 0 → 0 |
+| Paced overlap 2085 | 21 → 22 | 26 → 24 | 36 → 35 / 68 | 1 → 1 |
+| Paced control 1440 | — | — | 6 → 6 / 58 | 0 → 0 |
+
+Pairs show beam 1 → 2 on byte-identical formal inputs with preview and retry settings unchanged. For exact matches common to both runs, median/p95 word-end lag was 7.01/9.99 → 5.93/9.48 s on the paced overlap clip (32 words) and 7.58/10.30 → 7.60/10.31 s on the control (51 words). CPU time across the two paced clips rose from 35.16 to 36.41 s. No drops occurred. These are single pairs from one meeting.
+
+Run `python scripts/benchmark_overlap_decode.py ES2002b.Mix-Headset.wav ami_public_manual_1.6.2.zip /path/to/small` for the accelerated screen. Add `--held` for the disjoint paced clips.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
