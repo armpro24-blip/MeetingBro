@@ -97,6 +97,27 @@ We scored saved words per track or in speaking order for summed turns. For the s
 python scripts/benchmark_source_mix.py ES2002b.Mix-Headset.wav ami_public_manual_1.6.2.zip /path/to/small
 ```
 
+## Do independent inputs help at capture speed?
+
+**The two approaches made the same number of errors across three clips from real headset recordings.** Separate sessions used 2.1 times as much CPU. Only 10 of 72 words overlapped, compared with 55 of 62 in the controlled overlap above. Keep the current defaults.
+
+| Input | Errors (WER) | Deletions | Insertions | Formal lag p50 / p95 | CPU seconds |
+|---|---:|---:|---:|---:|---:|
+| Application mix | 19 (26.4%) | 4 | 4 | 4.92 / 8.09 s | 22.11 |
+| Concurrent sessions | 19 (26.4%) | 5 | 4 | 4.67 / 8.12 s | 45.92 |
+
+We replayed three 12 s windows from [AMI ES2002b](long-meeting.md#test-conditions) at original levels. Headset 1 represented the microphone. Headset 2 represented remote speech at 216 and 314 s, headset 3 at 2155 s. The windows had 7, 3 and 0 overlapping words respectively. During words spoken by the remote participant alone, microphone RMS was 23, 23 and 13 dB below remote RMS. This includes room noise and possible bleed. Insertions count extra words regardless of cause.
+
+We fed paired 0.75 s blocks through the default `MixedAudioSource` before replay or ran two independent sessions against one clock with a warmed Whisper small model each. Both modes shared the same four logical CPUs. Process CPU excludes model loading and mixing. No blocks dropped. Peak input backlog was 0.75 s in both modes.
+
+We scored saved text in onset order for the mix and against each speaker separately for concurrent sessions. At 314 s the microphone session missed its only word. Formal lag measures time from annotated word end to the saved segment event for the 56 exact matches common to both modes. These single runs use public recordings in place of hardware capture and network audio.
+
+Use [headsets 1–3](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2002b/audio/) and the AMI manual annotations:
+
+```sh
+python scripts/benchmark_paced_inputs.py /path/to/audio ami_public_manual_1.6.2.zip /path/to/small
+```
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
