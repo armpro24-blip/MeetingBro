@@ -18,7 +18,7 @@ import score_ami
 from asr_metrics import _words
 
 
-async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, route=None):
+async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, route=None, trace=None):
     """Return saved tokens, event times, block arrivals and replay diagnostics."""
     ba = bench.ba
     rate = ba.TARGET_SR
@@ -55,7 +55,11 @@ async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, 
     try:
         async for event in manager.events():
             if event.type == "transcript_segment":
-                events[event.payload["id"]] = (event.payload["text"], time.monotonic() - source.start)
+                received = time.monotonic() - source.start
+                events[event.payload["id"]] = (event.payload["text"], received)
+                if trace is not None:
+                    trace.append(dict(received=received, **{k: event.payload[k] for k in
+                                      ("start_time", "end_time", "text", "confidence")}))
             if event.type == "error":
                 notices[event.payload["code"]] += 1
         await manager._task

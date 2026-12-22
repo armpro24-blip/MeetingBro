@@ -40,8 +40,8 @@ async def mix(mic, remote):
     return np.concatenate([chunk.samples async for chunk in mixer.stream()])
 
 
-def read(directory, channel, start):
-    path = directory / f"ES2002b.Headset-{channel}.wav"
+def read(directory, channel, start, meeting="ES2002b"):
+    path = directory / f"{meeting}.Headset-{channel}.wav"
     audio, rate = sf.read(str(path), start=round(start * RATE), frames=SECONDS * RATE, dtype="float32")
     if rate != RATE or audio.shape != (SECONDS * RATE,) or not np.any(audio):
         raise ValueError(f"Expected 16 kHz mono headset speech in {path}")
@@ -124,7 +124,7 @@ def evaluate(words, start, runs, flags=None):
     return counts, delays
 
 
-async def trial(inputs, models, words, start, gated_mix=None, gate="block"):
+async def trial(inputs, models, words, start, gated_mix=None, gate="block", traces=None):
     # Both sessions pace blocks against the instant the first source starts.
     clock = lru_cache(maxsize=1)(time.monotonic)
     flags = [] if gated_mix is not None else None
@@ -134,7 +134,8 @@ async def trial(inputs, models, words, start, gated_mix=None, gate="block"):
         for i, audio in enumerate(inputs.values()):
             db = bench.ba.Storage(Path(tmp) / f"{i}.db")
             stack.callback(db.close)
-            jobs.append(replay(audio, models[i], db, True, 0.30, clock=clock, route=routing[i]))
+            jobs.append(replay(audio, models[i], db, True, 0.30, clock=clock, route=routing[i],
+                               trace=traces[i] if traces is not None else None))
         cpu = time.process_time()
         results = await asyncio.gather(*jobs)
         cpu = time.process_time() - cpu
@@ -154,10 +155,21 @@ async def main():
     parser.add_argument("--gate", action="store_true", help="Include gated trials and solo control")
     parser.add_argument("--context", action="store_true", help="Compare both gates alone")
     parser.add_argument("--reserved", action="store_true", help="Use only the extra 658 s clip")
+    parser.add_argument("--held-out", action="store_true", help="Compare gates on ES2002c")
+    parser.add_argument("--cache", type=Path, help="New local JSONL file for paired gate rescoring")
     args = parser.parse_args()
+    if args.held_out and (args.reserved or args.gate):
+        parser.error("--held-out selects its own gate comparison and clip")
+    if args.held_out:
+        args.context = True
+    if args.cache and not args.context:
+        parser.error("--cache requires --context or --held-out")
+    meeting = "ES2002c" if args.held_out else "ES2002b"
     import onnxruntime
     onnxruntime.disable_telemetry_events()
-    _, reference = score_ami.timed_reference(args.archive, "ES2002b")
+    _, reference = score_ami.timed_reference(args.archive, meeting)
+    if args.cache:
+        args.cache.touch(exist_ok=False)
     models = [bench._warm_model(args.small) for _ in range(2)]
     paired = {"mixed": [], "separate": []}
     clips = [(216, 2), (314, 2), (2155, 3)]
@@ -168,23 +180,31 @@ async def main():
         paired = {"gated": [], "context": []}
     if args.reserved:
         clips = [(658, 3)]
+    if args.held_out:
+        clips = [(121.2, 3), (1623.4, 3)]
     totals = {mode: Counter() for mode in paired}
     for start, channel in clips:
         words = [w for w in reference if w.start < start + SECONDS and w.end > start]
-        speakers = [f"words/ES2002b.{s}.words.xml" for s in ("B", "C" if channel == 2 else "D")]
+        speakers = [f"words/{meeting}.{s}.words.xml" for s in ("B", "C" if channel == 2 else "D")]
         expected = speakers[1:] if start == 926 else speakers
         if sorted({w.speaker for w in words}) != expected or any(
                 w.start < start or w.end > start + SECONDS for w in words):
             raise ValueError("Unexpected speaker or partial word")
-        mic, remote = (read(args.directory, c, start) for c in (1, channel))
+        mic, remote = (read(args.directory, c, start, meeting) for c in (1, channel))
         separate = dict(zip(speakers, (mic, remote)))
         mixed = {None: await mix(mic, remote)}
         modes = {mode: mixed if mode == "mixed" else separate for mode in paired}
         delays = {}
         for mode in (reversed(modes) if start in (314, 926, 2029.1) else modes):
+            gate = "context" if mode == "context" else "block"
+            traces = [[], []] if args.cache else None
             stats, delays[mode] = await trial(modes[mode], models, words, start,
                                              mixed[None] if mode in ("gated", "context") else None,
-                                             "context" if mode == "context" else "block")
+                                             gate, traces)
+            if args.cache:
+                with args.cache.open("a", encoding="utf-8") as cache:
+                    print(json.dumps(dict(start=start, gate=gate, speakers=speakers,
+                                          stats=stats, traces=traces)), file=cache)
             totals[mode].update({k: stats[k] for k in ("words", "edits", "deletions", "insertions", "cpu_s")})
             print(json.dumps(dict(start=start, mode=mode, **stats)), flush=True)
         for key in set.intersection(*(set(d) for d in delays.values())):
