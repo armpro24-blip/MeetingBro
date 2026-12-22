@@ -158,6 +158,29 @@ We reserved the first disjoint whole-second start with intact words and overlapp
 
 We reran the gated trial above with the PR59 adapter and recovery in alternating order, then ran context separately on the same four logical processors. No blocks dropped. Lag uses 152 common matches on the six clips and 13 on the extra clip. Single runs from one meeting cannot resolve small timing differences. To compare the two gates after recovery, append `--context` to the paced command, adding `--reserved` for the extra clip alone.
 
+## Can we accept secondary results without extra insertions?
+
+**Keep dual routing experimental.** Filtering improved word error rate (WER) on six clips but lost more words than PR60 recovery alone. On two held-out clips, context recovered two words without extra insertions. Filtering made no further difference.
+
+| Paced replay | Deletions | Insertions | Substitutions | WER | Formal lag p50 / p95 | CPU seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| ES2002b, 197 words: recovery | 30 | 5 | 14 | 24.9% | 5.69 / 8.67 s | 91.38 |
+| Context | 25 | 10 | 17 | 26.4% | 5.35 / 8.21 s | 103.17 |
+| Context + acceptance | 33 | 3 | 10 | 23.4% | 5.35 / 8.21 s | 103.17 |
+| ES2002c, 66 words: recovery | 9 | 0 | 1 | 15.2% | 6.26 / 10.16 s | 39.89 |
+| Context | 7 | 0 | 1 | 12.1% | 5.23 / 9.08 s | 45.03 |
+| Context + acceptance | 7 | 0 | 1 | 12.1% | 5.23 / 9.08 s | 45.03 |
+
+We replayed both PR60 gates once per clip and rescored the same cached context events. At formal delivery, accept a secondary segment if its Whisper confidence exceeds the adapter midpoint (0.5) and no strictly earlier primary event with overlapping audio contains its entire normalized phrase. Confidence is a heuristic. The rule uses neither annotations nor later results. Rejected words retain their original scoring channel.
+
+The filter kept two of four secondary segments on ES2002b. At 314 s it removed four insertions but lost a correct “here” at confidence 0.33. At 547.6 s rejecting a fragment at 0.40 raised deletions from 12 to 19 while removing three insertions and seven substitutions. At 2155 s the accepted “for us” shared “for” with the primary phrase “for lunch”. Both occurrences appear in the reference. No complete phrase triggered duplicate suppression.
+
+We froze the rule before testing another session of the same group. At 121.2 s, the first intact 12 s B/C or B/D overlap window on a 0.1 s grid, both gates missed both overlap blocks. The mix preserved two distinct “okay” replies. To exercise acceptance we added the earliest disjoint B/D window with the greatest summed word overlap, at 1623.4 s. The only secondary result (0.75) included three genuine repetitions of “no”. It arrived 2.59 s before the primary speaker's own “no”. This single decision gives little evidence about false rejections.
+
+Formal lag uses 151 and 56 exact matches common to all three rows per session. CPU and delivery times come from the four-processor paced runs. Acceptance reuses context timings and adds no decode or wait. Local filtering of the cached events took under 1 ms in total. No blocks dropped. Peak backlog reached 0.75 s for recovery and 1.50 s for context.
+
+Append `--context --cache six.jsonl` to the paced command, then run `python scripts/score_secondary.py six.jsonl ami_public_manual_1.6.2.zip`. Repeat with `--held-out --cache held.jsonl` and score that file using ES2002c headsets 1 and 3 for replay. Keep the event caches local: they contain recognized text.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
