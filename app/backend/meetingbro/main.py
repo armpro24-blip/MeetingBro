@@ -602,13 +602,19 @@ async def lifespan(app: FastAPI):
     async def _warm_up_formal_asr() -> None:
         loop = asyncio.get_running_loop()
         try:
-            await loop.run_in_executor(None, asr.ensure_loaded)
             if os.environ.get("MEETINGBRO_DESKTOP_TOKEN"):
-                # Keep the first Silero import and inference off the capture loop.
+                # Import the resampler alongside Whisper, not on the capture loop.
+                from importlib import import_module
                 import numpy as np
                 from .audio.vad import SileroSpeechDetector
 
-                await asyncio.to_thread(SileroSpeechDetector().detect, np.zeros(1600, dtype=np.float32), 16000)
+                await asyncio.gather(
+                    asyncio.to_thread(asr.ensure_loaded),
+                    asyncio.to_thread(import_module, "scipy.signal"),
+                    asyncio.to_thread(SileroSpeechDetector().detect, np.zeros(1600, dtype=np.float32), 16000),
+                )
+            else:
+                await loop.run_in_executor(None, asr.ensure_loaded)
         except Exception as exc:  # noqa: BLE001 - surface any load/download failure
             app.state.ready_phase = "error"
             app.state.ready_detail = str(exc)

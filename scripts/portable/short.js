@@ -81,7 +81,9 @@ async function shortReplay(reopen) {
   const base = "/" + meeting.id;
   const notes = await read(base + "/summaries?summary_type=final_summary");
   stats.stopToHistoryNotesMs = Math.round(performance.now() - stop);
-  stats.savedSegments = (await read(base + "/transcript")).length;
+  stats.transcript = (await read(base + "/transcript"))
+    .map(({ start_time, end_time, text }) => [start_time, end_time, text]);
+  stats.savedSegments = stats.transcript.length;
   if (!stats.savedSegments || !notes.some(note => note.content.trim()))
     throw Error("Missing saved speech or notes: " + JSON.stringify(stats));
   return stats;

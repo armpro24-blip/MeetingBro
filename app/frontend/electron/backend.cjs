@@ -33,6 +33,8 @@ function portableEnv(settings) {
     LOCALAPPDATA: profile,
     HF_HOME: path.join(profile, "hf"),
     HF_HUB_OFFLINE: "1",
+    // Keep NumPy and SciPy from reserving host-sized BLAS pools alongside Whisper.
+    OPENBLAS_NUM_THREADS: "1",
     MEETINGBRO_DB: path.join(profile, "meetingbro.db"),
     MEETINGBRO_EXPORT_ROOT: path.join(profile, "exports"),
     MEETINGBRO_HOST: "127.0.0.1",

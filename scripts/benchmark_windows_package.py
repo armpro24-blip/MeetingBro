@@ -82,7 +82,7 @@ def run_job(root, cpus, commit_mib):
         handle.Close()
 
 
-def benchmark(source, root, cpus, commit_mib):
+def benchmark(source, root, cpus, commit_mib, *, workspace_backend=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 8765))
     shutil.copytree(source, root, dirs_exist_ok=True, copy_function=shutil.copyfile,
@@ -92,6 +92,10 @@ def benchmark(source, root, cpus, commit_mib):
     if (json.loads((resources / "app/package.json").read_bytes())["version"] != "0.2.7"
             or hashlib.sha256(sample.read_bytes()).hexdigest() != SAMPLE_SHA256):
         raise ValueError("Expected 0.2.7 with its original sample")
+    if workspace_backend:
+        app = Path(__file__).resolve().parents[1] / "app"
+        shutil.copyfile(app / "backend/meetingbro/main.py", resources / "app/backend/meetingbro/main.py")
+        shutil.copyfile(app / "frontend/electron/backend.cjs", resources / "app/electron/backend.cjs")
     launcher = resources / "app/electron/main.cjs"
     code = launcher.read_text(encoding="utf-8")
     replay = (Path(__file__).parent / "portable/short.js").read_text(encoding="utf-8")
@@ -127,6 +131,8 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path)
     parser.add_argument("--cpus", type=int)
     parser.add_argument("--commit-mib", type=int)
+    parser.add_argument("--workspace-backend", action="store_true",
+                        help="Overlay workspace main.py and backend.cjs in the disposable copy")
     args = parser.parse_args()
     allowed = psutil.Process().cpu_affinity()
     if args.cpus is not None and not 1 <= args.cpus <= len(allowed):
@@ -135,4 +141,5 @@ if __name__ == "__main__":
         parser.error("Choose a positive job commit limit")
     print(json.dumps(dict(logicalCPUs=len(allowed), totalMiB=psutil.virtual_memory().total // MIB)))
     with tempfile.TemporaryDirectory(prefix="MeetingBro short ") as tmp:
-        benchmark(args.desktop.resolve(), Path(tmp), allowed[:args.cpus] if args.cpus else [], args.commit_mib)
+        benchmark(args.desktop.resolve(), Path(tmp), allowed[:args.cpus] if args.cpus else [],
+                  args.commit_mib, workspace_backend=args.workspace_backend)
