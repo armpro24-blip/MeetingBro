@@ -23,6 +23,9 @@ def stage(root: Path, version: str) -> None:
     notices.mkdir()
     for name in ("react", "react-dom", "scheduler"):
         shutil.copyfile(MODULES / name / "LICENSE", notices / f"{name}.txt")
+    # Vite injects its modulepreload polyfill into the production bundle.
+    vite = (MODULES / "vite/LICENSE.md").read_text(encoding="utf-8")
+    (notices / "vite.txt").write_text(vite.split("# Licenses of bundled dependencies")[0], encoding="utf-8")
     payload = root / "payload"
     build_app(payload / "app", version)
     (payload / "data").mkdir()
