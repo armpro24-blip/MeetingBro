@@ -23,6 +23,13 @@ def test_exact_overlap_matches(hypothesis, matches, deleted, inserted, replaced)
         insertions=inserted, substitutions=replaced, edits=deleted + inserted + replaced)
 
 
+def test_timing_indices_skip_edits_and_expand_words():
+    words = [TimedWord(0, "A", "One-two", 2), TimedWord(2, "B", "three", 3)]
+    indices = {}
+    overlap_alignment(words, ["extra", "one", "wrong", "three"], matches=indices)
+    assert indices == {0: 1, 2: 3}
+
+
 def test_interleaved_speakers_and_word_edits(tmp_path):
     archive = tmp_path / "references.zip"
     with zipfile.ZipFile(archive, "w") as z:

@@ -1,0 +1,59 @@
+# Does lowering the speech threshold recover missing words?
+
+**Keep PR53’s 0.30 pre-VAD threshold.** At 0.15, Chinese deletions fell from 150 to 81 and English rap deletions from 63 to 39. But the German-to-English replay gained 18 insertions, and the first saved caption on Chinese qiqiu arrived 8.46 s later.
+
+## Paced public samples
+
+Each pair shows 0.30 → 0.15. Errors include substitutions, deletions and insertions. We scored saved text in timestamp order. First formal measures seconds from capture start to the first formal event, excluding warmup and previews.
+
+| Fixture | Reference units | Deletions | Insertions | Errors | First formal (s) |
+|---|---:|---:|---:|---:|---:|
+| zh_fast1 | 130 chars | 46 → 46 | 1 → 1 | 76 → 76 | 10.33 → 10.48 |
+| zh_raokouling | 140 chars | 57 → 7 | 0 → 1 | 105 → 77 | 19.42 → 10.09 |
+| zh_qiqiu1 | 180 chars | 47 → 28 | 0 → 1 | 116 → 98 | 10.77 → 19.23 |
+| en_f1_noise | 31 words | 0 → 0 | 0 → 2 | 3 → 5 | 5.89 → 9.77 |
+| en_rap1 | 84 words | 63 → 39 | 0 → 1 | 72 → 54 | 13.31 → 13.45 |
+| de_de | 14 words | 1 → 1 | 0 → 0 | 2 → 2 | 8.33 → 8.22 |
+| mixed_codeswitch | 50 chars | 13 → 10 | 0 → 0 | 25 → 27 | 9.22 → 8.84 |
+| English → German | 222 chars | 8 → 40 | 0 → 0 | 9 → 40 | 7.92 → 10.95 |
+| German → English | 222 chars | 14 → 0 | 0 → 18 | 19 → 34 | 11.95 → 11.05 |
+
+The two order tests reuse en_f1_noise and de_de back-to-back. Mixed sessions use automatic language detection; other sessions specify the reference language. These references lack word times. The benchmark withholds segment-end lag when the backend corrected timestamps or reported future ends. Only de_de had valid lag for both settings (median/p95 2.59/3.04 → 2.50/2.91 s).
+
+## AMI ES2002b
+
+| Replay | Words | Deletions | Insertions | Errors | Median/p95 delay (s) |
+|---|---:|---:|---:|---:|---:|
+| Accelerated screen, 465–510 s | 186 | 43 → 41 | 2 → 3 | 61 → 66 | 1.80/3.63 → 1.77/3.39 |
+| Paced check, 1190–1220 s | 95 | 25 → 26 | 0 → 0 | 33 → 34 | 8.38/13.33 → 7.02/12.64 |
+| Accelerated full meeting | 7,365 | 1,520 → 1,641 | 151 → 152 | 2,215 → 2,282 | 1.61/3.30 → 1.52/3.00 |
+
+For the paced check we measured formal event arrival from the annotated end of each exact word match (62 → 61 matches). First formal arrived at 10.69 → 9.77 s. The two excerpts are disjoint and both belong to the full meeting.
+
+Accelerated delay starts at **delivery of the block containing the annotated end**. It measures processing under backpressure, not live caption latency. The source waits for the input queue to drain between blocks. The continuous 2,279.75 s replays took 423.11 → 391.23 s. We matched 5,301 → 5,235 words across 675 → 674 saved segments. WER rose from 30.07% to 30.98%. Safeguards fired 11 → 4 times. All completed runs reported zero drops.
+
+### Continuous real-time check at 0.30
+
+The first saved caption arrived at **10.27 s**. Across 675 saved segments, formal events arrived a median **7.26 s** after the annotated word end (p95 **12.87 s**, maximum 27.66 s). This covers 5,301 exact matches out of 7,365 reference words (72.0%). Missing and substituted words have no measured delay. We grouped one full alignment by reference onset:
+
+| Minutes | Reference words | Deletions | Timed matches | Median/p95 lag (s) |
+|---|---:|---:|---:|---:|
+| 0–10 | 1,727 | 340 (19.7%) | 1,245 | 6.99/12.06 |
+| 10–20 | 1,961 | 376 (19.2%) | 1,448 | 6.77/11.99 |
+| 20–30 | 2,365 | 534 (22.6%) | 1,652 | 7.77/13.32 |
+| 30–end | 1,312 | 270 (20.6%) | 956 | 7.54/14.34 |
+
+The 2,279.75 s recording took 2,279.80 s to replay. All 3,040 blocks arrived within 31 ms of schedule. The input backlog peaked at 3.75 s and recovered. We saw eight safeguard notices and zero drops. Error counts matched the accelerated control: 1,520 deletions, 544 substitutions and 151 insertions (30.07% WER). Deletions affected 813/1,706 overlapping words (47.7%) and 707/5,659 other words (12.5%).
+
+**Where words went missing.** A temporary trace recorded the source intervals retained by pre-VAD and the text returned by 284 formal recognition windows before session filtering. Of the 1,520 deleted words, pre-VAD retained the whole annotated interval for 1,253, part for 241 and none for 26. Aligning the window outputs against the same reference found 1,514 of the same deletions, including 1,247 with full pre-VAD coverage. Most omissions were already present at recognition output. These counts cannot separate Whisper’s internal speech detection from decoding or resolve ambiguous matches between speakers. The window outputs had 156 insertions versus 151 in saved text.
+
+## Reproduce
+
+Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
+
+```sh
+python scripts/benchmark_multilingual.py /path/to/small
+python scripts/benchmark_omissions.py ES2002b.Mix-Headset.wav ami_public_manual_1.6.2.zip /path/to/small
+```
+
+One run per setting on Windows with four logical processors per process, warmed local Whisper small CPU int8, four threads, Balanced, shared opening preview enabled, 8 s speech cap and safeguards on. Each pair used the same processor set. Concurrent work on other processors varied. The benchmarks use real sessions and temporary databases. AMI uses English and [onset-ordered alignment](overlap.md); the short multilingual scorer prefers fewer deletions on edit ties.
