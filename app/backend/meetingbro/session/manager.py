@@ -342,6 +342,7 @@ class SessionManager:
         """
 
     _PREVIEW_CONFIRMATION_WINDOWS = 2
+    _PREVIEW_MATCH_START_SECONDS = 1.0
     _STOP_TASK_TIMEOUT_SECONDS = 6.0
     _STOP_SUMMARY_WAIT_SECONDS = 1.5
     _STOP_TRANSLATION_WAIT_SECONDS = 1.0
@@ -952,7 +953,7 @@ class SessionManager:
     def _preview_candidate_matches(self, left: TranscriptSegment, right: TranscriptSegment) -> bool:
         if left.original_language != right.original_language:
             return False
-        if abs(left.start_time - right.start_time) > 1.0:
+        if abs(left.start_time - right.start_time) > self._PREVIEW_MATCH_START_SECONDS:
             return False
         if right.end_time + 0.25 < left.end_time:
             return False
@@ -1580,6 +1581,14 @@ class SessionManager:
                 peak_limit=self._cfg.audio_conditioning_peak_limit,
             )
             source_switched = False
+            # A pause release moves persistence ahead of the next decode.
+            # Keep its repetition check against the same preceding text.
+            repeat_before_release: Optional[str] = None
+
+            def repeats_previous(text: str) -> bool:
+                previous = repeat_before_release if repeat_before_release is not None else self._state.last_emitted_text
+                return bool(text) and text == previous
+
             weak_rescue_samples: list[np.ndarray] = []
             weak_rescue_start_time: Optional[float] = None
             weak_rescue_duration: float = 0.0
@@ -1875,6 +1884,7 @@ class SessionManager:
 
             async def consume_asr_chunk(chunk: AudioChunk) -> None:
                 nonlocal accum_duration, accum_start_time, overlap_buf, accum_samples, accum_chunk_rms
+                nonlocal repeat_before_release
 
                 if not accum_samples:
                     accum_start_time = chunk.start_time
@@ -1998,7 +2008,7 @@ class SessionManager:
                         continue
     
                     norm_text = asr_seg.text.strip()
-                    if norm_text and norm_text == self._state.last_emitted_text:
+                    if repeats_previous(norm_text):
                         self._state.repetition_streak += 1
                         if self._state.repetition_streak >= 2:
                             logger.warning(
@@ -2048,6 +2058,8 @@ class SessionManager:
                 if candidate_segments and self._state.pending_segments:
                     candidate_segments[0] = self._consume_pending_segment(candidate_segments[0])
 
+                if candidate_segments:
+                    repeat_before_release = None
                 candidate_segments = await self._reconcile_preview_candidate(candidate_segments)
     
                 tail_segment = None
@@ -2337,7 +2349,26 @@ class SessionManager:
                     pre_vad.set_trailing_silence_seconds(
                         self._resolve_pre_vad_trailing_silence_seconds()
                     )
+                    after_pause = pre_vad.silence_boundary
                     vad_chunks = pre_vad.push(prepared_chunk)
+                    # The next window cannot confirm this completed candidate
+                    # once even its earliest possible start is too late to match.
+                    preview = self._state.preview_candidate_segment
+                    if (
+                        after_pause and preview is not None
+                        and self._cfg.runtime_profile == "balanced"
+                        and self._cfg.formal_asr_device.lower() == "cpu"
+                        and not self._cfg.fast_preview_enabled
+                        and not self._cfg.pre_vad_adaptive_trailing_silence_enabled
+                        and not self._cfg.asr_overlap_seconds
+                        and not accum_samples and not self._state.pending_segments
+                        and not weak_rescue_samples
+                        and raw_chunk.start_time > preview.start_time + self._PREVIEW_MATCH_START_SECONDS
+                        and raw_chunk.start_time >= preview.end_time
+                    ):
+                        repeat_before_release = self._state.last_emitted_text
+                        await self._flush_preview_candidate()
+                        self._schedule_live_summaries()
                     if vad_chunks:
                         self._initial_preview_open = False
                         if initial_visible:
@@ -2450,7 +2481,7 @@ class SessionManager:
                         if self._classify_asr_segment(asr_seg) != "keep":
                             continue
                         norm_text = asr_seg.text.strip()
-                        if norm_text and norm_text == self._state.last_emitted_text:
+                        if repeats_previous(norm_text):
                             logger.warning(
                                 "ASR repetition detected on final flush (%r) — dropping",
                                 norm_text,
