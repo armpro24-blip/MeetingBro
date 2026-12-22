@@ -11,6 +11,29 @@ from meetingbro.audio.capture import AudioChunk
 from meetingbro.session.manager import SessionConfig, SessionManager, snapshot_audio_span
 
 
+class FragmentTests(TestCase):
+    def test_padding_runaway_redecodes_whole_fragment_once(self):
+        adapter = FasterWhisperAdapter()
+        adapter._model = Mock()
+        info = SimpleNamespace(language="en")
+        real = SimpleNamespace(start=0, end=.75, text="for us")
+        runaway = [SimpleNamespace(start=i, end=i+1, text="invented") for i in range(3)]
+        adapter._model.transcribe.side_effect = [(iter(runaway), info), ([real], info)]
+        result = adapter.transcribe(np.ones(12000, np.float32), 16000, offset_seconds=10)
+        self.assertEqual([(s.text, s.start_time, s.end_time) for s in result],
+                         [("for us", 10, 10.75)])
+        self.assertTrue(adapter._model.transcribe.call_args.kwargs["without_timestamps"])
+
+    def test_short_word_with_rounded_end_needs_no_retry(self):
+        adapter = FasterWhisperAdapter()
+        adapter._model = Mock()
+        word = SimpleNamespace(start=0, end=1, text="Yes")
+        adapter._model.transcribe.return_value = ([word], SimpleNamespace(language="en"))
+        result = adapter.transcribe(np.ones(12000, np.float32), 16000)
+        self.assertEqual(result[0].text, "Yes")
+        adapter._model.transcribe.assert_called_once()
+
+
 class RetryAudioTests(TestCase):
     def snapshot(self, *spans):
         chunks = deque(

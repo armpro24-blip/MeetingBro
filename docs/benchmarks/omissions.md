@@ -136,6 +136,28 @@ Of 96 blocks, 11 contained intersecting words from different speakers. The gate 
 
 Four switches crossed five words, four of which matched. The false alarm at 2155 s sent just one block to the second session, which saved 28 segments. The clip had 138 insertions versus zero in either baseline. This also occurred in the initial four-clip run. These short replays from one meeting expose a risk with isolated fragments. They cannot estimate how often it occurs in live use.
 
+## Can we recover short speech and detect more overlap?
+
+At 2155 s, the secondary session received only block 13 (0.75 s). Whisper kept the whole block after voice activity detection and generated 28 segments extending to 28 s. Only compression (3.18) crossed a suspicion threshold. Average log probability (−0.83) and no-speech probability (0.17) passed, so the two-signal safeguard let the sequence through.
+
+Even the first segment was invented. For inputs up to one Whisper window (30 s), a text segment **starting** at or beyond the input end now triggers one fresh decode without timestamp tokens. A rounded end alone leaves the result intact. The retry recovered “for us” with coarser timing. Clip insertions fell from 138 to one. The routed fragment contains speech also heard in the mix across a switch. This check targets timestamp runaway and cannot detect inventions entirely inside the window.
+
+A 0.75 s silent input returned no text. On two other 0.75 s headset excerpts both versions returned the same text, including “high tech side” on the solo control and an error on “um”. Recovery alone preserved all five other clips’ error counts.
+
+Seven of eight missed overlap blocks lacked a Silero span on at least one side. The experimental context gate includes the previous block in Silero inference and uses the session threshold (0.30 instead of 0.50). It checks intersection and the same 1:4 level ratio only on the current block. No future samples or annotations enter routing.
+
+| Six paced clips | Block recall | Precision | Insertions | Deletions | Errors / 197 (WER) | CPU seconds | Formal lag p50 / p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PR59 gated | 3/11 (27%) | 3/4 (75%) | 142 | 30 | 186 (94.4%) | 87.14 | 5.50 / 8.47 s |
+| Recovery only | 3/11 (27%) | 3/4 (75%) | 5 | 30 | 49 (24.9%) | 86.50 | 5.51 / 8.58 s |
+| Recovery + context | 8/11 (73%) | 8/9 (89%) | 10 | 25 | 52 (26.4%) | 107.41 | 5.47 / 8.56 s |
+
+**Keep dual routing experimental.** Context saved five deletions but added five insertions and three substitutions over recovery alone. It retained the same false alarm. Peak backlog rose from 0.75 to 2.25 s. At 547.6 s deletions fell from 19 to 12 while errors rose from 20 to 22.
+
+We reserved the first disjoint whole-second start with intact words and overlapping B/C or B/D speech (658 s, headsets 1 and 3). All three detected the sole overlap block without false alarms and made nine errors in 21 tokens (42.9%, one insertion, seven deletions). In table order CPU was 19.55 / 19.50 / 19.95 s and median/p95 lag was 4.05/8.87, 4.07/8.77 and 4.08/8.79 s.
+
+We reran the gated trial above with the PR59 adapter and recovery in alternating order, then ran context separately on the same four logical processors. No blocks dropped. Lag uses 152 common matches on the six clips and 13 on the extra clip. Single runs from one meeting cannot resolve small timing differences. To compare the two gates after recovery, append `--context` to the paced command, adding `--reserved` for the extra clip alone.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.

@@ -264,6 +264,18 @@ class FasterWhisperAdapter(ASRAdapter):
                 raise
             model = self._ensure_model()
             segments_iter, info = model.transcribe(samples, **transcribe_kwargs)
+        # A segment starting in padding can be part of a runaway sequence
+        # whose first words are also invented. Recover the whole Whisper
+        # window without timestamp tokens. Rounded ends alone are common.
+        duration = samples.size / sample_rate
+        if duration <= 30:
+            segments = list(segments_iter)
+            if any(s.start >= duration and s.text.strip() for s in segments):
+                segments_iter, info = model.transcribe(
+                    samples, without_timestamps=True, **transcribe_kwargs
+                )
+            else:
+                segments_iter = segments
         detected_language = forced_language or info.language
         lang = _normalize_language(detected_language)
 

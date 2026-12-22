@@ -48,15 +48,16 @@ def read(directory, channel, start):
     return audio
 
 
-def simultaneous(mic, remote):
-    """Require intersecting Silero spans with the quieter side within 12 dB."""
-    detector = bench.SileroSpeechDetector()
+def simultaneous(mic, remote, threshold=0.5):
+    """Test only the latest block, even when Silero sees preceding context."""
+    detector = bench.SileroSpeechDetector(threshold=threshold)
     left, right = (detector.detect(x, RATE) for x in (mic, remote))
     if detector._warned_fallback:
         raise RuntimeError("Gate requires Silero")
     for a in left:
         for b in right:
-            lo, hi = max(a.start_frame, b.start_frame), min(a.end_frame, b.end_frame)
+            lo = max(len(mic) - BLOCK, a.start_frame, b.start_frame)
+            hi = min(a.end_frame, b.end_frame)
             if hi > lo:
                 quiet, loud = sorted(np.linalg.norm(x[lo:hi]) for x in (mic, remote))
                 if loud and quiet >= loud / 4:
@@ -64,12 +65,15 @@ def simultaneous(mic, remote):
     return False
 
 
-def routes(mic, remote, mixed, flags):
+def routes(mic, remote, mixed, flags, gate="block"):
     """Share one decision per arrived pair, keeping inactive remote time silent."""
     def dual(i):
         k = i // BLOCK
         if k == len(flags):
-            flags.append(simultaneous(mic[i:i+BLOCK], remote[i:i+BLOCK]))
+            # Context uses the session speech threshold and one past pair.
+            lo = max(0, i - BLOCK) if gate == "context" else i
+            flags.append(simultaneous(mic[lo:i+BLOCK], remote[lo:i+BLOCK],
+                                      0.30 if gate == "context" else 0.5))
         return flags[k]
 
     def primary(i):
@@ -120,11 +124,11 @@ def evaluate(words, start, runs, flags=None):
     return counts, delays
 
 
-async def trial(inputs, models, words, start, gated_mix=None):
+async def trial(inputs, models, words, start, gated_mix=None, gate="block"):
     # Both sessions pace blocks against the instant the first source starts.
     clock = lru_cache(maxsize=1)(time.monotonic)
     flags = [] if gated_mix is not None else None
-    routing = routes(*inputs.values(), gated_mix, flags) if flags is not None else [None] * len(inputs)
+    routing = routes(*inputs.values(), gated_mix, flags, gate) if flags is not None else [None] * len(inputs)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         jobs = []
         for i, audio in enumerate(inputs.values()):
@@ -135,11 +139,11 @@ async def trial(inputs, models, words, start, gated_mix=None):
         results = await asyncio.gather(*jobs)
         cpu = time.process_time() - cpu
     counts, delays = evaluate(words, start, dict(zip(inputs, results)), flags)
-    gate = diagnostics(words, start, flags) if flags is not None else {}
+    details = diagnostics(words, start, flags) if flags is not None else {}
     if flags is not None:
-        gate["split_timed_matches"] = sum(i in gate["split"] for i, _ in delays)
+        details["split_timed_matches"] = sum(i in details["split"] for i, _ in delays)
     skew = max((abs(a - b) for a, b in zip(results[0][2], results[-1][2], strict=True)))
-    return dict(**counts, **gate, cpu_s=cpu, skew_s=skew, streams=[r[3] for r in results]), delays
+    return dict(**counts, **details, cpu_s=cpu, skew_s=skew, streams=[r[3] for r in results]), delays
 
 
 async def main():
@@ -148,6 +152,8 @@ async def main():
     for name in ("directory", "archive", "small"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--gate", action="store_true", help="Include gated trials and solo control")
+    parser.add_argument("--context", action="store_true", help="Compare both gates alone")
+    parser.add_argument("--reserved", action="store_true", help="Use only the extra 658 s clip")
     args = parser.parse_args()
     import onnxruntime
     onnxruntime.disable_telemetry_events()
@@ -155,9 +161,13 @@ async def main():
     models = [bench._warm_model(args.small) for _ in range(2)]
     paired = {"mixed": [], "separate": []}
     clips = [(216, 2), (314, 2), (2155, 3)]
-    if args.gate:
+    if args.gate or args.context:
         paired["gated"] = []
         clips.extend([(926, 3), (547.6, 2), (2029.1, 3)])
+    if args.context:
+        paired = {"gated": [], "context": []}
+    if args.reserved:
+        clips = [(658, 3)]
     totals = {mode: Counter() for mode in paired}
     for start, channel in clips:
         words = [w for w in reference if w.start < start + SECONDS and w.end > start]
@@ -169,13 +179,12 @@ async def main():
         mic, remote = (read(args.directory, c, start) for c in (1, channel))
         separate = dict(zip(speakers, (mic, remote)))
         mixed = {None: await mix(mic, remote)}
-        modes = {"mixed": mixed, "separate": separate}
-        if args.gate:
-            modes["gated"] = separate
+        modes = {mode: mixed if mode == "mixed" else separate for mode in paired}
         delays = {}
         for mode in (reversed(modes) if start in (314, 926, 2029.1) else modes):
             stats, delays[mode] = await trial(modes[mode], models, words, start,
-                                             mixed[None] if mode == "gated" else None)
+                                             mixed[None] if mode in ("gated", "context") else None,
+                                             "context" if mode == "context" else "block")
             totals[mode].update({k: stats[k] for k in ("words", "edits", "deletions", "insertions", "cpu_s")})
             print(json.dumps(dict(start=start, mode=mode, **stats)), flush=True)
         for key in set.intersection(*(set(d) for d in delays.values())):
