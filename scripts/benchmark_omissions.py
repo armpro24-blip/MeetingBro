@@ -18,7 +18,7 @@ import score_ami
 from asr_metrics import _words
 
 
-async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic):
+async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, route=None):
     """Return saved tokens, event times, block arrivals and replay diagnostics."""
     ba = bench.ba
     rate = ba.TARGET_SR
@@ -38,6 +38,8 @@ async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic):
                 else:
                     while manager._state.audio_input_backlog_seconds > 0.001:
                         await asyncio.sleep(0.005)
+                if route is not None:
+                    samples = route(i)
                 arrivals.append(time.monotonic() - self.start)
                 yield bench.AudioChunk(samples.copy(), rate, i / rate)
                 self.peak = max(self.peak, manager._state.audio_input_backlog_seconds)

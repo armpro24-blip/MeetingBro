@@ -5,7 +5,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from benchmark_paced_inputs import BLOCK, evaluate, mix
+import benchmark_paced_inputs as paced
+from benchmark_paced_inputs import BLOCK, diagnostics, evaluate, mix, routes
+from meetingbro.audio.vad import SpeechSpan
 from score_ami import TimedWord
 
 
@@ -27,3 +29,38 @@ def test_leaked_word_does_not_replace_missing_source_word():
     counts, mixed = evaluate(words, 10, {None: wrong})
     assert counts["edits"] == 0
     assert mixed == {(0, 0): 2, (1, 0): 1}
+
+
+def test_gate_shares_only_the_arrived_pair_and_rejoins_mix(monkeypatch):
+    seen = []
+
+    def spans(self, x, rate):
+        assert len(x) == BLOCK
+        seen.append(x[0])
+        return [SpeechSpan(0, BLOCK)] if x[0] else []
+
+    monkeypatch.setattr(paced.bench.SileroSpeechDetector, "detect", spans)
+    mic = np.repeat([0., .5, .01], BLOCK)
+    remote = np.ones_like(mic)
+    mixed = (mic + remote) / 2
+    flags = []
+    primary, secondary = routes(mic, remote, mixed, flags)
+    assert not seen
+    for k, dual in enumerate([False, True, False]):
+        i = k * BLOCK
+        np.testing.assert_array_equal(secondary(i), 1 if dual else 0)
+        np.testing.assert_array_equal(primary(i), (mic if dual else mixed)[i:i+BLOCK])
+        assert seen == [v for j in range(k + 1) for v in (mic[j*BLOCK], 1)]
+    assert flags == [False, True, False]
+
+
+def test_boundary_word_is_scored_once_by_midpoint():
+    words = [TimedWord(10, "mic", "yes", 10.5), TimedWord(10.5, "remote", "no", 11),
+             TimedWord(10.8, "mic", "why", 11)]
+    flags = [False, True]
+    assert diagnostics(words, 10, flags) == dict(trigger=[1], truth=[1], switches=1, split=[1])
+    both = {"mic": (["yes", "no", "why"], [2]*3, [], {}),
+            "remote": (["no"], [2], [], {})}
+    counts, matches = evaluate(words, 10, both, flags)
+    assert counts == dict(words=3, edits=1, deletions=0, insertions=1)
+    assert len(matches) == 3
