@@ -37,6 +37,18 @@ SPLITS = {
 VALIDATION = {"fresh": (1125, 1170, 1290, 1620), "fresh_control": (915, 1470)}
 
 
+def density_beam(samples):
+    """Choose beam 2 for sustained energy in a 16 kHz formal window."""
+    if len(samples) < 16000:
+        return 1
+    # Concurrent voices may fill the gaps between syllables. Compare 20 ms
+    # frames with loud speech in this window, independent of recording gain.
+    frames = samples[:len(samples) // 320 * 320].reshape(-1, 320)
+    power = np.mean(frames * frames, axis=1)
+    loud = np.percentile(power, 90)
+    return 2 if loud > 0 and np.mean(power >= loud / 100) >= 0.8 else 1
+
+
 def pre_emphasis(samples):
     """Boost consonants relative to low frequencies, preserving clip RMS."""
     filtered = samples.copy()

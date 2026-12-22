@@ -64,6 +64,20 @@ Pairs show beam 1 → 2 on byte-identical formal inputs with preview and retry s
 
 Run `python scripts/benchmark_overlap_decode.py ES2002b.Mix-Headset.wav ami_public_manual_1.6.2.zip /path/to/small` for the accelerated screen. Add `--held` for the disjoint paced clips.
 
+### Can audio energy tell us when to use beam 2?
+
+**Keep beam 1.** The selector chose beam 2 for three of 14 formal windows. It tied beam 1 on errors and deletions in every clip. Fixed beam 2 saved seven errors on the two controls but added one across the four overlap clips.
+
+| First pass | Exact overlap matches / 121 | Overlap deletions | All deletions | Insertions | Errors / 365 | CPU seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Beam 1 | 61 | 54 | 84 | 2 | 105 | 92.84 |
+| Beam 2 | 59 | 53 | 75 | 1 | 99 | 93.64 |
+| Selective | 61 | 54 | 84 | 2 | 105 | 93.03 |
+
+Overlapping voices can fill pauses. Before decoding we chose beam 2 if at least 80% of complete 20 ms frames were within 20 dB of the current window’s 90th-percentile power or louder. Silent windows and windows under one second stayed at beam 1. The selector saw only current samples.
+
+Append `--selective` to the accelerated command above for clips starting at 1125, 1170 and 915 s. Append `--selective --held` for disjoint paced clips at 1290, 1620 and 1470 s. The last clip in each set is a non-overlap control. All three modes received byte-identical formal inputs in rotating order. On the first paced overlap clip, median/p95 lag for 33 common matches was 5.14/8.59 s (beam 1), 7.23/9.17 s (beam 2) and 5.12/8.57 s (selective). Peak paced backlogs were 0.75, 1.50 and 0.75 s respectively. No drops occurred.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
