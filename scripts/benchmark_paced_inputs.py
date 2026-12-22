@@ -156,8 +156,14 @@ async def main():
     parser.add_argument("--context", action="store_true", help="Compare both gates alone")
     parser.add_argument("--reserved", action="store_true", help="Use only the extra 658 s clip")
     parser.add_argument("--held-out", action="store_true", help="Compare gates on ES2002c")
+    parser.add_argument("--fresh", type=float, choices=(897.1, 1657.1),
+                        help="Use a disjoint ES2002c overlap clip")
     parser.add_argument("--cache", type=Path, help="New local JSONL file for paired gate rescoring")
     args = parser.parse_args()
+    if args.fresh:
+        if args.held_out:
+            parser.error("Choose either --fresh or --held-out")
+        args.held_out = True
     if args.held_out and (args.reserved or args.gate):
         parser.error("--held-out selects its own gate comparison and clip")
     if args.held_out:
@@ -181,7 +187,7 @@ async def main():
     if args.reserved:
         clips = [(658, 3)]
     if args.held_out:
-        clips = [(121.2, 3), (1623.4, 3)]
+        clips = [(args.fresh, 3)] if args.fresh else [(121.2, 3), (1623.4, 3)]
     totals = {mode: Counter() for mode in paired}
     for start, channel in clips:
         words = [w for w in reference if w.start < start + SECONDS and w.end > start]

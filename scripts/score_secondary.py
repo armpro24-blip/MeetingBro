@@ -3,10 +3,75 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import time
 
 import numpy as np
 
-from benchmark_paced_inputs import CHUNK, SECONDS, _words, evaluate, score_ami
+from benchmark_paced_inputs import BLOCK, CHUNK, RATE, SECONDS, _words, bench, evaluate, read, score_ami
+
+
+def align(model, audio, event):
+    """Force-align only the delivered hypothesis to its routed audio."""
+    from faster_whisper.tokenizer import Tokenizer
+    from faster_whisper.transcribe import pad_or_trim
+
+    start = event["start_time"]
+    end = min(event["end_time"], event["received"])
+    samples = audio[round(start * RATE):round(end * RATE)]
+    if start < 0 or end <= start or samples.size < RATE // 50:
+        raise ValueError("Missing audio for word alignment")
+    tokenizer = Tokenizer(model.hf_tokenizer, model.model.is_multilingual,
+                          task="transcribe", language="en")
+    tokens = tokenizer.encode(" " + event["text"].strip())
+    encoded = model.encode(pad_or_trim(model.feature_extractor(samples)))
+    aligned, = model.find_alignment(tokenizer, [tokens], encoded, [samples.size // 160])
+    words = [dict(text=w["word"], start=start + w["start"], end=start + w["end"],
+                  probability=float(w["probability"])) for w in aligned if _words(w["word"])]
+    if [t for w in words for t in _words(w["text"])] != _words(event["text"]):
+        raise ValueError("Alignment changed normalized text")
+    return words
+
+
+def fuse_words(primary, event, words):
+    """Rescue confident words and suppress weak copies of earlier phrases."""
+    keys = [_words(w["text"]) for w in words]
+    copies = set()
+    for p in primary:
+        if p["received"] >= event["received"]:
+            continue
+        phrase = _words(p["text"])
+        for i in range(1, len(words)):
+            # A single shared word or repeated reply is ambiguous across speakers.
+            if keys[i-1] == keys[i]:
+                continue
+            pair = keys[i-1] + keys[i]
+            if (all(max(w["start"], p["start_time"]) < min(w["end"], p["end_time"])
+                    for w in words[i-1:i+1])
+                    and any(phrase[j:j+len(pair)] == pair for j in range(len(phrase)))):
+                copies.update((i-1, i))
+    return " ".join(w["text"].strip() for i, w in enumerate(words)
+                    if (w["probability"] > 0.8 and w["end"] > w["start"])
+                    or (event["confidence"] > 0.5 and i not in copies))
+
+
+def fuse(primary, secondary, model, remote, flags):
+    """Simulate a serial alignment worker on cached formal arrivals."""
+    ready = cpu = 0.0
+    fused = []
+    for event in secondary:
+        then, before = time.perf_counter(), time.process_time()
+        # Reconstruct only blocks already complete by this arrival.
+        n = min(len(flags), int(event["received"] // CHUNK))
+        audio = remote[:n*BLOCK].copy()
+        audio.reshape(n, BLOCK)[np.logical_not(flags[:n])] = 0
+        words = align(model, audio, event)
+        text = fuse_words(primary, event, words)
+        cpu += time.process_time() - before
+        ready = max(ready, event["received"]) + (time.perf_counter() - then)
+        print(json.dumps(dict(aligned_words=len(words), kept_tokens=len(_words(text)),
+                              extra_lag_s=ready - event["received"])))
+        fused.append(dict(event, text=text, received=ready))
+    return fused, cpu
 
 
 def accept_secondary(event, previous_primary):
@@ -43,7 +108,7 @@ def tokens(events):
     return hyp, times, [], {}
 
 
-def compare(pair, reference):
+def compare(pair, reference, model=None, remote=None):
     """Score one clip, preserving routing ownership even for rejected speech."""
     results = {}
     for gate in ("block", "context"):
@@ -62,6 +127,10 @@ def compare(pair, reference):
             kept = filter_secondary(primary, secondary)
             runs[speakers[1]] = tokens(kept)
             results["accepted"] = (*evaluate(words, start, runs, flags), stats["cpu_s"])
+            if model is not None:
+                fused, cpu = fuse(primary, secondary, model, remote, flags)
+                runs[speakers[1]] = tokens(fused)
+                results["fusion"] = (*evaluate(words, start, runs, flags), stats["cpu_s"] + cpu)
     return results, len(kept), len(secondary)
 
 
@@ -69,6 +138,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--fusion", nargs=2, type=Path, metavar=("HEADSETS", "SMALL"))
     args = parser.parse_args()
     clips = {}
     for line in args.cache.read_text(encoding="utf-8").splitlines():
@@ -80,9 +150,18 @@ def main():
     meeting, = {Path(r["speakers"][0]).name.split(".")[0] for p in clips.values() for r in p.values()}
     _, reference = score_ami.timed_reference(args.archive, meeting)
     totals = {mode: Counter() for mode in ("block", "context", "accepted")}
+    model = None
+    if args.fusion:
+        directory, small = args.fusion
+        model = bench._warm_model(small)._model
+        totals["fusion"] = Counter()
     lag = {mode: [] for mode in totals}
     for start, pair in clips.items():
-        results, kept, offered = compare(pair, reference)
+        remote = None
+        if model is not None:
+            speaker = Path(pair["context"]["speakers"][1]).name.split(".")[1]
+            remote = read(directory, ord(speaker) - ord("A"), start, meeting)
+        results, kept, offered = compare(pair, reference, model, remote)
         common = set.intersection(*(set(d) for _, d, _ in results.values()))
         for mode, (counts, delays, cpu) in results.items():
             totals[mode].update(counts)
