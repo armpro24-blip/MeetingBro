@@ -10,6 +10,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+if __name__ == "__main__" and os.environ.get("MEETINGBRO_DESKTOP_TOKEN"):
+    # Overlap cold imports with FastAPI setup. Lifespan still waits for
+    # the resampler, Whisper load and Silero warm-up before declaring ready.
+    from concurrent.futures import ThreadPoolExecutor
+    from importlib import import_module
+
+    _imports = ThreadPoolExecutor(max_workers=2)
+    _imports.submit(import_module, "scipy.signal")
+    _imports.submit(import_module, "silero_vad")
+    _imports.shutdown(wait=False)
+
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -1069,10 +1080,8 @@ async def session_ws(
         await ws.close()
         return
 
-    # A live preview lane needs a dedicated preview model (qwen3 / faster_whisper).
-    # When none is available the backend resolves to "shared"; rather than run an
-    # untested shared-model preview, disable preview for this session so behaviour
-    # matches the stable formal-only path.
+    # Continuous previews require a dedicated model. A desktop session may
+    # still use the idle shared model for one provisional opening caption.
     if session_preview_backend_name == "shared":
         profile_settings["fast_preview_enabled"] = False
 
@@ -1093,6 +1102,12 @@ async def session_ws(
         asr=app.state.asr,
         diarizer=session_diarizer,
         preview_asr=session_preview_asr,
+        initial_preview_enabled=(
+            bool(os.environ.get("MEETINGBRO_DESKTOP_TOKEN"))
+            and profile_name == "balanced"
+            and session_preview_backend_name == "shared"
+            and app.state.formal_asr_device == "cpu"
+        ),
         preview_asr_backend_name=session_preview_backend_name,
         hardware_profile_label=getattr(app.state.hardware_profile, "label", "unknown"),
         hardware_summary=getattr(app.state.hardware_profile, "summary", None),
@@ -1408,7 +1423,7 @@ def run() -> None:
     # manual launcher) can pick a free port without code changes. Defaults match
     # the historical hardcoded values.
     uvicorn.run(
-        "meetingbro.main:app",
+        app,
         host=os.environ.get("MEETINGBRO_HOST", "127.0.0.1"),
         port=_env_int("MEETINGBRO_PORT", 8765),
         reload=False,

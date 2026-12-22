@@ -94,7 +94,8 @@ def benchmark(source, root, cpus, commit_mib, *, workspace_backend=False):
         raise ValueError("Expected 0.2.7 with its original sample")
     if workspace_backend:
         app = Path(__file__).resolve().parents[1] / "app"
-        shutil.copyfile(app / "backend/meetingbro/main.py", resources / "app/backend/meetingbro/main.py")
+        for module in ("main.py", "session/manager.py"):
+            shutil.copyfile(app / "backend/meetingbro" / module, resources / "app/backend/meetingbro" / module)
         shutil.copyfile(app / "frontend/electron/backend.cjs", resources / "app/electron/backend.cjs")
     launcher = resources / "app/electron/main.cjs"
     code = launcher.read_text(encoding="utf-8")
@@ -117,6 +118,12 @@ def benchmark(source, root, cpus, commit_mib, *, workspace_backend=False):
             raise RuntimeError(f"{raw}: {stats}")
         data = json.loads(raw)
         stats["readyMs"] = round(data.pop("started") - stats.pop("start") * 1000)
+        if phase == "sample":
+            for kind in ("Preview", "Formal"):
+                elapsed = data[f"first{kind}Ms"]
+                stats[f"launchTo{kind}Ms"] = (
+                    stats["readyMs"] + data["readyToRunningMs"] + elapsed if elapsed is not None else None
+                )
         print(json.dumps(dict(phase=phase, **stats, **data)), flush=True)
     log = (root / "profile/logs/backend.log").read_text(encoding="utf-8")
     if not all(token in log for token in ("whisper_device=cpu", "compute=int8", str(resources / "small"))):
@@ -132,7 +139,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpus", type=int)
     parser.add_argument("--commit-mib", type=int)
     parser.add_argument("--workspace-backend", action="store_true",
-                        help="Overlay workspace main.py and backend.cjs in the disposable copy")
+                        help="Overlay workspace main.py, session/manager.py and backend.cjs in the disposable copy")
     args = parser.parse_args()
     allowed = psutil.Process().cpu_affinity()
     if args.cpus is not None and not 1 <= args.cpus <= len(allowed):
