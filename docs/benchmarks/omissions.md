@@ -181,6 +181,35 @@ Formal lag uses 151 and 56 exact matches common to all three rows per session. C
 
 Append `--context --cache six.jsonl` to the paced command, then run `python scripts/score_secondary.py six.jsonl ami_public_manual_1.6.2.zip`. Repeat with `--held-out --cache held.jsonl` and score that file using ES2002c headsets 1 and 3 for replay. Keep the event caches local: they contain recognized text.
 
+## Can word confidence rescue part of a rejected phrase?
+
+**Keep dual routing experimental.** On the six ES2002b clips fusion recovered one correct token over phrase filtering with the same three insertions. It tied recovery on deletions and cost 29 more CPU seconds. On a new clip it recovered one word without insertions, 13.27 s after the word ended.
+
+| Clip set and method | Deletions | Insertions | Substitutions | WER | Formal lag p50 / p95 (s) | CPU seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| ES2002b, 197 words: recovery | 30 | 5 | 14 | 24.9% | 5.69 / 8.67 | 91.38 |
+| Phrase | 33 | 3 | 10 | 23.4% | 5.35 / 8.21 | 103.17 |
+| Fusion | 30 | 3 | 12 | 22.8% | 5.46 / 8.37 | 120.34 |
+| ES2002c, prior 66 words: recovery | 9 | 0 | 1 | 15.2% | 6.26 / 10.16 | 39.89 |
+| Phrase | 7 | 0 | 1 | 12.1% | 5.23 / 9.08 | 45.03 |
+| Fusion | 7 | 0 | 1 | 12.1% | 5.32 / 9.08 | 49.44 |
+| ES2002c, 897.1 s, 27 words: recovery | 3 | 0 | 2 | 18.5% | 6.26 / 7.62 | 17.59 |
+| Phrase | 6 | 0 | 1 | 25.9% | 5.39 / 6.74 | 15.56 |
+| Fusion | 6 | 0 | 1 | 25.9% | 5.39 / 6.74 | 19.64 |
+| ES2002c, 1657.1 s, 37 words: recovery | 5 | 0 | 4 | 24.3% | 3.09 / 4.47 | 25.19 |
+| Phrase | 5 | 0 | 4 | 24.3% | 3.32 / 4.79 | 29.66 |
+| Fusion | 4 | 0 | 4 | 21.6% | 3.32 / 4.79 | 33.64 |
+
+We forced each cached secondary hypothesis onto its routed audio with faster-whisper 1.2.1 alignment, using only complete blocks available at delivery. Fusion keeps a positive-duration word with probability above 0.8. It also keeps words from segments above 0.5 confidence unless two adjacent distinct words both overlap a strictly earlier primary segment containing that sequence. Primary timing is segment-level. Genuine shared phrases can still be suppressed. The shared “for” and all three repeated “no” replies survived.
+
+At 314 s a preliminary word cutoff of 0.5 recovered “here” but inserted “see” (six clips: 30 deletions, 4 insertions, 12 substitutions, 23.4% WER). We raised the cutoff after inspecting those scores and the first three sets. At 547.6 s even the stricter rule accepted “don't” at 0.97. Its two normalized tokens turned deletions into substitutions. At 897.1 s both filters rejected all three correct tokens from a segment at 0.47 confidence.
+
+We chose the two new ES2002c clips in order by greatest summed word overlap among remaining disjoint intact B/D windows on the same grid. Only 1657.1 s was unseen at the final cutoff. Fusion retained “right” from “All right.” The reference served only for clip selection and scoring. One independent decision from the same group gives little evidence of generalization.
+
+Lag uses 151, 56, 20 and 28 common matches, excluding newly recovered words. We reused PR61 paced caches and replayed each new clip once per gate with no drops. Fusion adds measured alignment and filtering CPU to context replay and delays secondary delivery by the measured serial processing time (1.04–1.19 s per event). These estimates exclude contention with live decoding.
+
+Append `--fusion HEADSET_DIRECTORY SMALL_MODEL_DIRECTORY` to the scoring command above. For each new cache replace `--held-out` with `--fresh 897.1` or `--fresh 1657.1` during paced replay.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
