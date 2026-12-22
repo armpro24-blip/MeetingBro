@@ -43,8 +43,8 @@ def timed_reference(archive, meeting) -> tuple[int, list[TimedWord]]:
     return speakers, words
 
 
-def overlap_alignment(words: list[TimedWord], hypothesis: list[str]) -> dict[str, int]:
-    """Count exact matches and errors in one onset-ordered minimum-edit alignment."""
+def overlap_alignment(words: list[TimedWord], hypothesis: list[str], *, matches=None) -> dict[str, int]:
+    """Count errors and optionally map matching reference token indices to hypothesis indices."""
     words = sorted(words, key=lambda w: (w.start, w.speaker))
     active = []
     overlaps = set()
@@ -91,6 +91,8 @@ def overlap_alignment(words: list[TimedWord], hypothesis: list[str]) -> dict[str
             deletions += 1
             overlap_deletions += reference[i - 1][1]
         elif step != insertion and reference[i - 1][0] == hypothesis[j - 1]:
+            if matches is not None:
+                matches[i - 1] = j - 1
             overlap_matches += reference[i - 1][1]
         if step != insertion:
             i -= 1
