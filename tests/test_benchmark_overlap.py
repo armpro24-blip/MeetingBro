@@ -42,3 +42,22 @@ def test_pre_emphasis_preserves_baseline_and_energy():
     np.testing.assert_allclose(result / result[0], [1, 0.2, -1.8], atol=1e-6)
     np.testing.assert_allclose(np.linalg.norm(result), np.linalg.norm(samples), rtol=1e-6)
     np.testing.assert_array_equal(bench.pre_emphasis(np.zeros(3)), np.zeros(3))
+
+
+def test_density_beam_uses_current_audio_and_ignores_partial_frame():
+    assert bench.density_beam(np.ones(15999)) == 1
+    assert bench.density_beam(np.zeros(16000)) == 1
+    for active, expected in ((39, 1), (40, 2)):
+        audio = np.zeros(16001, dtype=np.float32)
+        audio[:active * 320] = 0.02
+        audio[-1] = 1
+        assert bench.density_beam(audio) == expected
+        assert bench.density_beam(audio * 0.1) == expected
+
+
+def test_density_beam_counts_frames_within_twenty_decibels():
+    audio = np.ones(16000)
+    audio[:12000] = 0.09
+    assert bench.density_beam(audio) == 1
+    audio[:12000] = 0.11
+    assert bench.density_beam(audio) == 2
