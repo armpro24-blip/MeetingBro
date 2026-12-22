@@ -18,7 +18,7 @@ import score_ami
 from asr_metrics import _words
 
 
-async def replay(audio, adapter, db, paced, threshold):
+async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic):
     """Return saved tokens, event times, block arrivals and replay diagnostics."""
     ba = bench.ba
     rate = ba.TARGET_SR
@@ -30,7 +30,7 @@ async def replay(audio, adapter, db, paced, threshold):
         peak = 0
 
         async def stream(self):
-            self.start = time.monotonic()
+            self.start = clock()
             for i in range(0, len(audio), block):
                 samples = audio[i:i+block]
                 if paced:
