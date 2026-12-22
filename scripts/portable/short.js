@@ -38,8 +38,10 @@ async function shortReplay(reopen) {
       }
       if (running !== undefined && stop === undefined) {
         const elapsed = Math.round(performance.now() - running);
-        if (type === "transcript_preview" && payload.segment?.text?.trim())
+        if (type === "transcript_preview" && payload.segment?.text?.trim()) {
           stats.firstPreviewMs ??= elapsed;
+          stats.firstPreviewText ??= payload.segment.text;
+        }
         if (type === "transcript_segment" && payload.text?.trim()) {
           stats.firstFormalMs ??= elapsed;
           stats.liveSegments++;
@@ -50,6 +52,7 @@ async function shortReplay(reopen) {
       stats.observedBacklogSec = Math.max(stats.observedBacklogSec, payload.audio_input_backlog_seconds);
       if (!timer && payload.state === "running") {
         running = performance.now();
+        stats.readyToRunningMs = Date.now() - started;
         timer = setTimeout(() => {
           stop = performance.now();
           ws.send(JSON.stringify({ type: "stop" }));

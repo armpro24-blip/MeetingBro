@@ -223,6 +223,7 @@ class SessionConfig:
         "en": ["um", "uh", "er", "ah", "hmm", "mm", "mhm", "mmhm", "mm-hmm"],
         "de": ["äh", "ähm", "hm", "hmm", "öh", "öhm"],
     })
+    initial_preview_enabled: bool = False
 
 
 @dataclass
@@ -370,6 +371,15 @@ class SessionManager:
         self._queue_drop_count: int = 0
         self._audio_drop_total: int = 0
         self._audio_source_generation: int = 0
+        self._initial_preview_open = (
+            config.initial_preview_enabled
+            and not config.fast_preview_enabled
+            and config.runtime_profile == "balanced"
+            and config.formal_asr_device.lower() == "cpu"
+            and config.preview_asr is None
+            and config.asr_executor_workers == 1
+            and config.pre_vad_enabled
+        )
         # Keep ASR isolated from summarization so periodic summary refreshes do
         # not steal the default executor workers used by the realtime path.
         self._asr_executor = ThreadPoolExecutor(
@@ -563,6 +573,8 @@ class SessionManager:
             )
 
         forced_changed = forced_language != self._cfg.forced_language
+        if runtime_changed or forced_changed:
+            self._initial_preview_open = False
         if forced_changed:
             self._cfg.forced_language = forced_language
             self._state.locked_language = None
@@ -618,6 +630,7 @@ class SessionManager:
             return
 
         previous_executor = self._preview_asr_executor
+        self._initial_preview_open = False
         self._cfg.preview_asr = preview_asr
         self._cfg.preview_asr_backend_name = preview_asr_backend_name
         self._cfg.preview_asr_device = preview_asr_device
@@ -664,6 +677,7 @@ class SessionManager:
         if chunk_seconds is not None:
             self._cfg.audio_chunk_seconds = chunk_seconds
         self._audio_source_generation += 1
+        self._initial_preview_open = False
         self._reset_watchdog_tracking()
         self._clear_preview_candidate()
         self._state.fast_preview_segment = None
@@ -678,6 +692,7 @@ class SessionManager:
         if self._stopped.is_set() or not self._pause_gate.is_set():
             return
         self._pause_gate.clear()
+        self._initial_preview_open = False
         self._state.pending_segments.clear()
         self._state.fast_preview_segment = None
         self._clear_preview_candidate()
@@ -1578,8 +1593,6 @@ class SessionManager:
 
             def append_recent_audio(chunk: AudioChunk) -> None:
                 nonlocal recent_audio_duration
-                if not self._cfg.fast_preview_enabled:
-                    return
                 samples = chunk.samples.astype(np.float32, copy=False).copy()
                 recent_audio_chunks.append(
                     AudioChunk(
@@ -2111,8 +2124,12 @@ class SessionManager:
             audio_queue: asyncio.Queue[AudioChunk | None] = asyncio.Queue(maxsize=audio_queue_maxsize + 1)
             self._state.audio_input_backlog_seconds = 0.0
 
+            initial_visible = False
+
             async def fast_preview_loop() -> None:
-                if not self._cfg.fast_preview_enabled:
+                nonlocal initial_visible
+                initial = self._initial_preview_open
+                if not initial and not self._cfg.fast_preview_enabled:
                     return
                 schedule = PreviewSchedule()
                 try:
@@ -2129,7 +2146,12 @@ class SessionManager:
                             )
                         if source_generation != self._audio_source_generation or source is not self._cfg.audio_source:
                             return
-                        if not self._cfg.fast_preview_enabled:
+                        if initial:
+                            if not self._initial_preview_open or recent_audio_duration > 3.0:
+                                return
+                            if recent_audio_duration < 2.0:
+                                continue
+                        elif not self._cfg.fast_preview_enabled:
                             continue
                         if not self._pause_gate.is_set():
                             self._state.fast_preview_segment = None
@@ -2184,6 +2206,8 @@ class SessionManager:
                         if snap is None:
                             continue
                         samples, sample_rate, buf_start = snap
+                        if initial and len(samples) < 2 * sample_rate:
+                            return
                         rms = float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0.0
                         if rms < self._cfg.fast_preview_min_rms:
                             self._state.fast_preview_segment = None
@@ -2211,8 +2235,20 @@ class SessionManager:
                         except Exception as exc:
                             self._state.fast_preview_skipped += 1
                             logger.debug("fast preview ASR skipped: %s", exc)
+                            if initial:
+                                return
                             continue
+                        if initial:
+                            if seg is not None and self._initial_preview_open and not self._stopped.is_set():
+                                # Display only: never enter the candidate or orphan promotion paths.
+                                self._state.fast_preview_emitted += 1
+                                await self._emit("transcript_preview", TranscriptPreviewPayload(
+                                    segment=seg, preview_backend="shared",
+                                ))
+                                initial_visible = True
+                            return
                         if seg is not None:
+                            self._state.fast_preview_emitted += 1
                             self._state.fast_preview_segment = seg
                             await self._emit_transcript_preview(seg)
 
@@ -2243,7 +2279,8 @@ class SessionManager:
                                 "audio_all_silent",
                                 "audio levels recovered above silence threshold",
                             )
-                        append_recent_audio(raw_chunk)
+                        if self._cfg.fast_preview_enabled:
+                            append_recent_audio(raw_chunk)
 
                         chunk_seconds = len(raw_chunk.samples) / raw_chunk.sample_rate
                         while audio_queue.qsize() >= audio_queue_maxsize:
@@ -2301,6 +2338,13 @@ class SessionManager:
                         self._resolve_pre_vad_trailing_silence_seconds()
                     )
                     vad_chunks = pre_vad.push(prepared_chunk)
+                    if vad_chunks:
+                        self._initial_preview_open = False
+                        if initial_visible:
+                            await self._emit_transcript_preview()
+                            initial_visible = False
+                    elif self._initial_preview_open and pre_vad.has_pending_speech and not preview_task.done():
+                        append_recent_audio(raw_chunk)
                     # An empty push can mean VAD is still buffering detected speech.
                     # Rescuing it would send the same audio to formal ASR twice.
                     if vad_chunks or pre_vad.has_pending_speech:
@@ -2349,6 +2393,8 @@ class SessionManager:
                     await self._emit_transcript_preview(None)
                     continue
 
+                if initial_visible:
+                    await self._emit_transcript_preview()
                 for chunk in pre_vad.finish():
                     await consume_asr_chunk(chunk)
 
@@ -2900,6 +2946,7 @@ class SessionManager:
     ):
         audio_seconds = len(samples) / sample_rate
         asr = self._cfg.asr
+        self._initial_preview_open = False
         if self._cfg.asr_retry_enabled and isinstance(asr, FasterWhisperAdapter):
             asr = asr.for_window()
         try:
@@ -3058,7 +3105,6 @@ class SessionManager:
                 buf_start + last.end_time,
             ),
         )
-        self._state.fast_preview_emitted += 1
         return seg
 
     async def _run_fast_preview_transcribe(

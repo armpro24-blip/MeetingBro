@@ -27,7 +27,7 @@ Replace the example path. The probe copies the desktop without its profile, disa
 
 On a physical low-memory laptop, disconnect after setup, omit both limits and record CPU and RAM. Start short. Check the actual transcript for omissions before extending to a full meeting or comparing optional local generation.
 
-## Candidate: earlier captions under a memory limit
+## PR #51: earlier captions under a memory limit
 
 The portable backend now limits OpenBLAS to one thread and loads the SciPy resampler alongside Whisper and Silero. Whisper settings stay unchanged.
 
@@ -35,7 +35,7 @@ The portable backend now limits OpenBLAS to one thread and loads the SciPy resam
 
 For this comparison only, both disposable copies returned from `WavFileSource.stream` when `start >= 18 * sample_rate` and used a 30 s Stop timer. Ending the stream at the same sample matters because a timed Stop can admit different amounts of speech.
 
-**Timed Stop.** These separate runs use the original 18 s timer and the same host and settings as above. Run `python -B scripts/benchmark_windows_package.py "<verified desktop>" --cpus 2 --commit-mib 8192` with the limits below. Add `--workspace-backend` for the candidate. Each row represents one fresh profile. Times are in seconds. First text covers both events after running.
+**Timed Stop.** These separate runs use the original 18 s timer and the same host and settings as above. Run `python -B scripts/benchmark_windows_package.py "<verified desktop>" --cpus 2 --commit-mib 8192` with the limits below. Add `--workspace-backend` at revision `91b7b6c` for the PR #51 candidate. Each row represents one fresh profile. Times are in seconds. First text covers both events after running.
 
 | CPUs / job limit (MiB) | Build | Ready | First text | Stop to notes | Reopen | Peak commit (MiB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -49,3 +49,20 @@ For this comparison only, both disposable copies returned from `WavFileSource.st
 | 4 / 4096 | Candidate | 16.68 | 10.26 | 1.68 | 6.16 | 2951 |
 
 At 4,096 MiB both original sessions disconnected. Code 1006 alone cannot identify the cause. All four candidate runs saved notes, reopened History and exported Markdown. At 8,192 MiB the candidate took 1.0 to 1.5 s longer to reopen. A low-memory laptop with live capture and a longer meeting remains untested.
+
+## Faster launch and one provisional caption
+
+The desktop starts importing SciPy and Silero during app setup. Balanced can use shared CPU Whisper once for a display-only draft while speech accumulates. Formal decoding and segmentation stay unchanged.
+
+Use the same 18 s test with `--workspace-backend` and `--commit-mib 4096` for both revisions. Each row is one fresh profile. Times are in seconds. Preview and formal columns measure the first nonempty events after running. Launch times include startup.
+
+| CPUs | Build | Ready | Preview / formal | Launch to preview / formal | Stop to notes | Reopen | Peak commit (MiB) |
+| ---: | --- | ---: | --- | --- | ---: | ---: | ---: |
+| 2 | PR #51 | 16.69 | 11.01 / 11.01 | 27.76 / 27.76 | 2.54 | 6.73 | 2909 |
+| 2 | New | 14.22 | 4.24 / 10.94 | 18.50 / 25.20 | 2.57 | 6.77 | 2909 |
+| 4 | PR #51 | 16.14 | 10.08 / 10.08 | 26.25 / 26.25 | 1.53 | 6.15 | 2946 |
+| 4 | New | 13.13 | 3.34 / 10.06 | 16.50 / 23.23 | 1.69 | 6.15 | 2944 |
+
+The draft appeared about 6.7 s before formal text. Total job CPU time rose by 4.6 and 5.4 CPU-seconds on two and four CPUs respectively. Stop took 0.03 and 0.17 s longer. An earlier Stop during the draft could wait for that decode to finish.
+
+The fixed 18 s input check above also passed on two CPUs at 4,096 MiB. All five saved segments matched PR #51 in text and timestamps, including existing recognition errors.
