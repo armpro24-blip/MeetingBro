@@ -78,6 +78,25 @@ Overlapping voices can fill pauses. Before decoding we chose beam 2 if at least 
 
 Append `--selective` to the accelerated command above for clips starting at 1125, 1170 and 915 s. Append `--selective --held` for disjoint paced clips at 1290, 1620 and 1470 s. The last clip in each set is a non-overlap control. All three modes received byte-identical formal inputs in rotating order. On the first paced overlap clip, median/p95 lag for 33 common matches was 5.14/8.59 s (beam 1), 7.23/9.17 s (beam 2) and 5.12/8.57 s (selective). Peak paced backlogs were 0.75, 1.50 and 0.75 s respectively. No drops occurred.
 
+## What if the sources are already separate?
+
+**Worth testing for independent inputs such as a local mic and remote feed.** In two controlled overlaps, keeping the tracks separate cut deletions from 35 to 7 at about twice the CPU cost. When the speakers took turns, both methods lost seven words.
+
+| Same 62 words | Errors (WER) | Deletions | Insertions | CPU / elapsed seconds |
+|---|---:|---:|---:|---:|
+| Overlap, summed | 37 (59.7%) | 35 | 0 | 11.09 / 2.84 |
+| Overlap, separate | 7 (11.3%) | 7 | 0 | 21.94 / 5.62 |
+| Turns, summed | 9 (14.5%) | 7 | 0 | 16.42 / 4.17 |
+| Turns, separate | 8 (12.9%) | 7 | 0 | 21.59 / 5.50 |
+
+Only the mono headset mix was available. We paired four single-speaker excerpts from ES2002b, two distinct speakers per pair. We set each excerpt to 0.025 RMS and played the same samples together (55 words intersected another voice) or end to end, padding to equal duration. Each trial used one warmed CPU model. Separate tracks ran serially in independent sessions. Elapsed time measures accelerated processing, not live caption lag.
+
+We scored saved words per track or in speaking order for summed turns. For the summed overlap, we gave the recognizer credit for any interleaving preserving each speaker’s word order. References served only to prepare fixtures and score outputs. These trials test neither separation from a mix nor real microphone bleed, echo, synchronization or duplicate suppression. Keep the current defaults.
+
+```sh
+python scripts/benchmark_source_mix.py ES2002b.Mix-Headset.wav ami_public_manual_1.6.2.zip /path/to/small
+```
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.
