@@ -118,6 +118,24 @@ Use [headsets 1–3](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/E
 python scripts/benchmark_paced_inputs.py /path/to/audio ami_public_manual_1.6.2.zip /path/to/small
 ```
 
+## Can an overlap gate reduce dual recognition cost?
+
+**Keep the gate experimental.** It saved 25.41 CPU seconds over always running both inputs, but one false trigger produced a large insertion spike. Always using separate inputs recovered the most words.
+
+| Input | Errors / 197 (WER) | Deletions | Insertions | Formal lag p50 / p95 | CPU seconds |
+|---|---:|---:|---:|---:|---:|
+| Mixed | 56 (28.4%) | 38 | 4 | 5.03 / 8.22 s | 65.36 |
+| Always dual | 38 (19.3%) | 20 | 4 | 4.95 / 8.11 s | 111.66 |
+| Gated | 186 (94.4%) | 30 | 142 | 5.66 / 8.90 s | 86.25 |
+
+Append `--gate` to the paced command above. We reran the three windows and added a solo control at 926 s and two overlap stress cases at 547.6 and 2029.1 s. The stress cases had the longest summed word intersections in a search of 12 s windows on a 0.1 s grid with two available speakers, intact words and no intersection with the four earlier clips. Headset 1 paired with 2 at 547.6 s and 3 for the other additions.
+
+On arrival of each 0.75 s pair, we ran Silero on each block. Intersecting speech spans with a quieter-to-louder RMS ratio of at least 1:4 sent each headset to its own session. Otherwise the first session received the application mix and the second received silence to preserve timing. Process CPU includes detection. We used annotations only for fixture selection and scoring. Each remote word counts once against the session selected at its midpoint, so a fragment recognized on the other stream can count as an insertion. Lag covers 142 common exact matches. Peak backlog reached 2.25 s with always dual and 0.75 s otherwise. No blocks dropped.
+
+Of 96 blocks, 11 contained intersecting words from different speakers. The gate detected three, all at 2029.1 s, with one false alarm (75% precision, 27% recall). Deletions there fell from 13 mixed to five gated. At 547.6 s it missed all four overlap blocks and retained all 19 mixed deletions versus nine always dual. All modes made two deletions and no other errors on the solo control.
+
+Four switches crossed five words, four of which matched. The false alarm at 2155 s sent just one block to the second session, which saved 28 segments. The clip had 138 insertions versus zero in either baseline. This also occurred in the initial four-clip run. These short replays from one meeting expose a risk with isolated fragments. They cannot estimate how often it occurs in live use.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.

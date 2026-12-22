@@ -42,18 +42,73 @@ async def mix(mic, remote):
 
 def read(directory, channel, start):
     path = directory / f"ES2002b.Headset-{channel}.wav"
-    audio, rate = sf.read(str(path), start=start * RATE, frames=SECONDS * RATE, dtype="float32")
+    audio, rate = sf.read(str(path), start=round(start * RATE), frames=SECONDS * RATE, dtype="float32")
     if rate != RATE or audio.shape != (SECONDS * RATE,) or not np.any(audio):
         raise ValueError(f"Expected 16 kHz mono headset speech in {path}")
     return audio
 
 
-def evaluate(words, start, runs):
+def simultaneous(mic, remote):
+    """Require intersecting Silero spans with the quieter side within 12 dB."""
+    detector = bench.SileroSpeechDetector()
+    left, right = (detector.detect(x, RATE) for x in (mic, remote))
+    if detector._warned_fallback:
+        raise RuntimeError("Gate requires Silero")
+    for a in left:
+        for b in right:
+            lo, hi = max(a.start_frame, b.start_frame), min(a.end_frame, b.end_frame)
+            if hi > lo:
+                quiet, loud = sorted(np.linalg.norm(x[lo:hi]) for x in (mic, remote))
+                if loud and quiet >= loud / 4:
+                    return True
+    return False
+
+
+def routes(mic, remote, mixed, flags):
+    """Share one decision per arrived pair, keeping inactive remote time silent."""
+    def dual(i):
+        k = i // BLOCK
+        if k == len(flags):
+            flags.append(simultaneous(mic[i:i+BLOCK], remote[i:i+BLOCK]))
+        return flags[k]
+
+    def primary(i):
+        return (mic if dual(i) else mixed)[i:i+BLOCK]
+
+    def secondary(i):
+        return remote[i:i+BLOCK] if dual(i) else np.zeros(BLOCK, dtype=remote.dtype)
+
+    return primary, secondary
+
+
+def diagnostics(words, start, flags):
+    """Score positive-duration word intersections and routing cuts after replay."""
+    truth = []
+    for i in range(len(flags)):
+        lo = start + i * CHUNK
+        truth.append(any(a.speaker != b.speaker and
+                         max(lo, a.start, b.start) < min(lo + CHUNK, a.end, b.end)
+                         for a in words for b in words))
+    cuts = [start + i * CHUNK for i in range(1, len(flags)) if flags[i] != flags[i-1]]
+    return dict(trigger=[i for i, on in enumerate(flags) if on],
+                truth=[i for i, on in enumerate(truth) if on], switches=len(cuts),
+                split=[i for i, w in enumerate(words) if any(w.start < t < w.end for t in cuts)])
+
+
+def evaluate(words, start, runs, flags=None):
     """Score each independent stream against its own words, retaining common token IDs."""
     counts = Counter()
     delays = {}
+    streams = list(runs)
+    def owner(w):
+        if flags is not None and w.speaker == streams[1]:
+            block = int(((w.start + w.end) / 2 - start) // CHUNK)
+            if not flags[block]:
+                return streams[0]
+        return w.speaker
+
     for speaker, (hyp, times, _, _) in runs.items():
-        ref = [(i, w) for i, w in enumerate(words) if speaker is None or w.speaker == speaker]
+        ref = [(i, w) for i, w in enumerate(words) if speaker is None or owner(w) == speaker]
         tokens = [(i, j, w.end - start) for i, w in ref for j, _ in enumerate(_words(w.text))]
         matches = {}
         result = score_ami.overlap_alignment([w for _, w in ref], hyp, matches=matches)
@@ -65,21 +120,26 @@ def evaluate(words, start, runs):
     return counts, delays
 
 
-async def trial(inputs, models, words, start):
+async def trial(inputs, models, words, start, gated_mix=None):
     # Both sessions pace blocks against the instant the first source starts.
     clock = lru_cache(maxsize=1)(time.monotonic)
+    flags = [] if gated_mix is not None else None
+    routing = routes(*inputs.values(), gated_mix, flags) if flags is not None else [None] * len(inputs)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         jobs = []
         for i, audio in enumerate(inputs.values()):
             db = bench.ba.Storage(Path(tmp) / f"{i}.db")
             stack.callback(db.close)
-            jobs.append(replay(audio, models[i], db, True, 0.30, clock=clock))
+            jobs.append(replay(audio, models[i], db, True, 0.30, clock=clock, route=routing[i]))
         cpu = time.process_time()
         results = await asyncio.gather(*jobs)
         cpu = time.process_time() - cpu
-    counts, delays = evaluate(words, start, dict(zip(inputs, results)))
+    counts, delays = evaluate(words, start, dict(zip(inputs, results)), flags)
+    gate = diagnostics(words, start, flags) if flags is not None else {}
+    if flags is not None:
+        gate["split_timed_matches"] = sum(i in gate["split"] for i, _ in delays)
     skew = max((abs(a - b) for a, b in zip(results[0][2], results[-1][2], strict=True)))
-    return dict(**counts, cpu_s=cpu, skew_s=skew, streams=[r[3] for r in results]), delays
+    return dict(**counts, **gate, cpu_s=cpu, skew_s=skew, streams=[r[3] for r in results]), delays
 
 
 async def main():
@@ -87,31 +147,43 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("directory", "archive", "small"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--gate", action="store_true", help="Include gated trials and solo control")
     args = parser.parse_args()
     import onnxruntime
     onnxruntime.disable_telemetry_events()
     _, reference = score_ami.timed_reference(args.archive, "ES2002b")
     models = [bench._warm_model(args.small) for _ in range(2)]
     paired = {"mixed": [], "separate": []}
-    for start, channel in ((216, 2), (314, 2), (2155, 3)):
+    clips = [(216, 2), (314, 2), (2155, 3)]
+    if args.gate:
+        paired["gated"] = []
+        clips.extend([(926, 3), (547.6, 2), (2029.1, 3)])
+    totals = {mode: Counter() for mode in paired}
+    for start, channel in clips:
         words = [w for w in reference if w.start < start + SECONDS and w.end > start]
-        speakers = sorted({w.speaker for w in words})
-        if speakers != [f"words/ES2002b.{s}.words.xml" for s in ("B", "C" if channel == 2 else "D")] or any(
+        speakers = [f"words/ES2002b.{s}.words.xml" for s in ("B", "C" if channel == 2 else "D")]
+        expected = speakers[1:] if start == 926 else speakers
+        if sorted({w.speaker for w in words}) != expected or any(
                 w.start < start or w.end > start + SECONDS for w in words):
             raise ValueError("Unexpected speaker or partial word")
         mic, remote = (read(args.directory, c, start) for c in (1, channel))
         separate = dict(zip(speakers, (mic, remote)))
         mixed = {None: await mix(mic, remote)}
         modes = {"mixed": mixed, "separate": separate}
+        if args.gate:
+            modes["gated"] = separate
         delays = {}
-        for mode in (reversed(modes) if start == 314 else modes):
-            stats, delays[mode] = await trial(modes[mode], models, words, start)
+        for mode in (reversed(modes) if start in (314, 926, 2029.1) else modes):
+            stats, delays[mode] = await trial(modes[mode], models, words, start,
+                                             mixed[None] if mode == "gated" else None)
+            totals[mode].update({k: stats[k] for k in ("words", "edits", "deletions", "insertions", "cpu_s")})
             print(json.dumps(dict(start=start, mode=mode, **stats)), flush=True)
-        for key in delays["mixed"].keys() & delays["separate"].keys():
+        for key in set.intersection(*(set(d) for d in delays.values())):
             for mode in modes:
                 paired[mode].append(delays[mode][key])
     for mode, samples in paired.items():
-        print(json.dumps(dict(mode=mode, matched=len(samples),
+        total = totals[mode]
+        print(json.dumps(dict(mode=mode, **total, wer=total["edits"]/total["words"], matched=len(samples),
                               p50_p95_s=np.percentile(samples, [50, 95]).tolist() if samples else None)))
 
 
