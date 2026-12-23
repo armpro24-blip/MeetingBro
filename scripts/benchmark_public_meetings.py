@@ -122,7 +122,7 @@ class _Trace:
         self.stages = {"first": [], "selected": [], "screened": []}
 
     @contextmanager
-    def observe(self, lookback=False, *, supplement=False):
+    def observe(self, lookback=False, *, supplement=False, boundary=None):
         trace = self
 
         class Segmenter(manager.PreVadSegmenter):
@@ -133,13 +133,18 @@ class _Trace:
                     self._detector = _Lookback(self._detector)
 
             def push(self, chunk):
+                if boundary is not None:
+                    boundary(None, None)
                 self.admitted_current = False
                 out = super().push(chunk)
-                if not supplement:
+                if not supplement and boundary is None:
                     return out
                 previous, self.previous = self.previous, chunk.samples
                 # Only extend a baseline silence flush triggered by a missed block.
                 if previous is None or not out or not self.silence_boundary or self.admitted_current:
+                    return out
+                if boundary is not None:
+                    boundary(previous, chunk.samples)
                     return out
                 spans = _Lookback(self._detector).retry(previous, chunk.samples, self._sample_rate)
                 if spans:
@@ -294,8 +299,11 @@ def main():
     parser.add_argument("--trace", action="store_true", help="Report stage scores and pre-VAD coverage")
     parser.add_argument("--lookback", action="store_true", help="Retry missed pre-VAD blocks with left context")
     parser.add_argument("--compare", action="store_true", help="Pair baseline with silence-flush supplement")
+    parser.add_argument("--background", action="store_true", help="Pair live replay with async corrections")
     parser.add_argument("--held", action="store_true", help="Score only German rows 12 through 15")
     args = parser.parse_args()
+    if args.background and (not args.small or args.trace or args.compare):
+        parser.error("--background requires --small and excludes --trace and --compare")
     if args.compare and (not args.small or args.trace):
         parser.error("--compare requires --small and excludes --trace")
     if args.lookback and not args.trace:
@@ -309,6 +317,9 @@ def main():
         import onnxruntime
         onnxruntime.disable_telemetry_events()
         adapter = bench._warm_model(args.small)
+    if args.background:
+        from background_recovery import Recovery
+        recovery = Recovery(args.small)
     with tempfile.TemporaryDirectory() as tmp:
         for language, samples, ref in cases:
             identity = hashlib.sha256(samples.astype("<i2").tobytes() + ref.encode()).hexdigest()
@@ -318,6 +329,10 @@ def main():
             if args.small:
                 path = Path(tmp) / f"{language}.wav"
                 sf.write(path, samples, RATE)
+                if args.background:
+                    row.update(recovery.compare(path, adapter, language, ref, len(samples)))
+                    print(json.dumps(row), flush=True)
+                    continue
                 if args.compare:
                     row.update(_compare(path, adapter, language, ref, len(samples)))
                     print(json.dumps(row), flush=True)

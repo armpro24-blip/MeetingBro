@@ -126,3 +126,98 @@ class PublicMeetingTests(unittest.TestCase):
         # Two substitutions beat a tied deletion and insertion.
         self.assertEqual(_matches("de", "eins zwei", [("zwei eins", 5)]), {})
         self.assertEqual(_matches("zh", "ABC", [("AB", 1), ("XC", 4)]), {0: 1, 1: 1, 2: 4})
+
+
+class BackgroundTests(unittest.TestCase):
+    def test_anchor(self):
+        from background_recovery import _extension
+
+        self.assertEqual(_extension("zh", "早上", "早上，好！"), "好！")
+        self.assertEqual(_extension("de", "Ein.", "ein Wort."), "Wort.")
+        for retry in ("nothing here", "one,", "one two one three"):
+            self.assertEqual(_extension("en", "one", retry), "")
+
+    def test_busy_worker_newer_edit_and_overload(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import time
+        from background_recovery import _View
+
+        release = threading.Event()
+
+        async def run(pool):
+            loop = asyncio.get_running_loop()
+            started = asyncio.Event()
+
+            def recover(language, text):
+                loop.call_soon_threadsafe(started.set)
+                self.assertTrue(release.wait(3))
+                return "extra"
+
+            view = _View(pool, recover, "en")
+            start = time.monotonic()
+
+            def send(key, text):
+                view.formal(dict(id=key, text=text), start, time.monotonic() - start)
+
+            view.pending = {i: ("first",) for i in range(3)}
+            send(0, "first")
+            await asyncio.wait_for(started.wait(), 2)
+            send(0, "newer")
+            send(1, "first")
+            send(2, "first")
+            self.assertEqual(view.dropped, 1)
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*view.jobs), 2)
+            self.assertEqual(view.stale, 1)
+            self.assertEqual([t for t, _ in view.rows[0]], ["newer"])
+            self.assertEqual([t for t, _ in view.rows[1]], ["first", "extra"])
+            self.assertEqual(len(view.arrivals), 1)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            asyncio.run(run(pool))
+
+    def test_pair_keeps_live_windows_and_delivers_only_recovered_suffix(self):
+        from tempfile import TemporaryDirectory
+        import time
+        from unittest.mock import patch
+        from background_recovery import Recovery
+        from meetingbro.audio.vad import SileroSpeechDetector
+
+        class Live:
+            def transcribe(self, samples, rate, **kwargs):
+                return [ASRSegment(0, 1.4, "Hello.", "en", .99)]
+
+        class Background:
+            def transcribe(self, samples, rate, **kwargs):
+                self.length = len(samples)
+                return [ASRSegment(0, 2, "Hello world.", "en", .99)]
+
+        async def stream(source):
+            source.start, source.cpu_start = time.monotonic(), time.process_time()
+            for i in range(3):
+                samples = np.full(12000, .2 if i < 2 else .01, dtype="float32")
+                samples[::2] *= -1
+                yield AudioChunk(samples, RATE, .75 * i)
+            source.complete = True
+
+        recovery = Recovery.__new__(Recovery)
+        recovery.detector = object()
+        recovery.adapter = Background()
+        with TemporaryDirectory() as tmp, patch.object(bench._PacedWav, "stream", stream), (
+                patch.object(SileroSpeechDetector, "detect", side_effect=[
+                    [SpeechSpan(0, 12000)], [SpeechSpan(0, 12000)], []] * 2)), (
+                patch.dict(sys.modules, {"silero_vad": unittest.mock.Mock(
+                    get_speech_timestamps=lambda *a, **k: [{"start": 0, "end": 24000}])})):
+            wav = Path(tmp) / "sample.wav"
+            sf.write(wav, np.zeros(36000), RATE)
+            report = recovery.compare(wav, Live(), "en", "hello world", 36000)
+        for key in ("same_windows", "same_formals", "same_admission"):
+            self.assertTrue(report[key])
+        self.assertEqual(report["baseline"]["deletions"], 1)
+        self.assertEqual(report["live"]["deletions"], 1)
+        self.assertEqual(report["live"]["applied"], 1)
+        self.assertEqual(recovery.adapter.length, 36000)
+        self.assertEqual(report["edited"]["errors"], 0)
+        self.assertEqual(report["edited"]["gained"], 1)
+        self.assertEqual(report["live"]["common_delta_s"], report["edited"]["common_delta_s"])

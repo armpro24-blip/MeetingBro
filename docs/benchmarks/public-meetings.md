@@ -72,6 +72,28 @@ We ran one serial pair per excerpt with the PR66 setup. A later arrival counts a
 
 **Preserving pre-VAD flushes still changes decoder scheduling.** The balanced profile can decode a single chunk at 1 s or accumulate chunks to 2 s. Extending a 750 ms chunk can cross the first threshold. Mandarin admitted audio rose from 47.16 to 61.62 s and formal windows from 14 to 28. AMI rose from 86.21 to 92.84 s and 18 to 20 windows. The AMI supplement triggered a backlog warning and recovered. All eight replays had zero source, input and event drops.
 
+## Correcting missed speech after formal delivery
+
+**Keep correction experimental.** The edited view gained three correct characters in Mandarin and three correct words in AMI. It lost no previously correct positions. The second decoder raised process CPU time by 20% and 39% respectively. Neither German sequence triggered a job.
+
+| Original → edited | CER or WER | Deletions / insertions / substitutions | Jobs / decodes / edits | Edit arrivals from playback onset (s) |
+|---|---:|---:|---:|---:|
+| Mandarin | 61.40% → 60.35% | 123 / 0 / 52 → 118 / 0 / 54 | 9 / 3 / 2 | 76.23, 104.06 |
+| AMI | 50.00% → 49.36% | 164 / 6 / 63 → 158 / 6 / 66 | 11 / 8 / 3 | 38.00, 53.72, 59.78 |
+| German | 33.47% unchanged | 47 / 5 / 29 unchanged | 0 / 0 / 0 | — |
+| German held out | 18.18% unchanged | 3 / 1 / 8 unchanged | 0 / 0 / 0 | — |
+
+All five edits arrived during live replay. The wait after the original caption was 1.02 s at both p50 and p95 in Mandarin and 1.00 s at both percentiles in AMI. The worker received live audio, language and caption text. We used references for scoring after replay.
+
+| Baseline → concurrent | First formal (s) | Common correct units | Arrival difference p50 / p95 (ms) | Process CPU (s) | Peak backlog (s), both |
+|---|---:|---:|---:|---:|---:|
+| Mandarin | 11.59 → 11.55 | 110 | −31 / −15 | 63.0 → 75.7 | 0.75 |
+| AMI | 4.02 → 4.02 | 239 | 0 / +46 | 94.0 → 131.0 | 2.25 |
+| German | 18.44 → 18.39 | 166 | −1 / +30 | 70.2 → 70.3 | 0.75 |
+| German held out | 9.42 → 9.41 | 55 | −15 / +16 | 24.4 → 24.2 | 0.75 |
+
+Within each pair, the pre-VAD admission mask, formal decoder samples and original captions matched exactly. The matched timing differences were identical for the live and edited views. No common unit arrived more than 750 ms later. We recorded zero source, input, event or job drops and zero stale edits. One serial pair per excerpt on the PR66 machine cannot establish the contention cost on less powerful CPUs.
+
 ## Local reproduction
 
 Keep recordings, reference text and session databases local. AMI uses [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Apply [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) as stated by OpenSLR for AISHELL-4 despite the [mirror's Apache tag](https://huggingface.co/datasets/AISHELL/AISHELL-4). VoxPopuli lists CC0 and points to the [European Parliament legal notice](https://www.europarl.europa.eu/legal-notice/en/) for source recordings.
@@ -102,3 +124,11 @@ Append `--trace` to a serial `--small` run for the baseline and inner-VAD contro
 Append `--compare` to a serial `--small` run. Repeat with `--held` for German rows 12 through 15. Each pair runs the baseline first. When a missed block triggers a silence flush, the experiment retries VAD with one preceding block as context. It appends recovered audio from the current block with normal padding only if it fits the 8 s cap. This adds a detector call without waiting for more audio. Longer inputs can still change downstream accumulation and decoding time.
 
 `common_delta_s` compares formal event arrival times from playback onset. We align each saved transcript to the reference independently and subtract baseline arrival from candidate arrival for each reference position recognized correctly in both. Positive values mean later captions. Repeated words can make the alignment ambiguous. These differences require no model timestamps or word-end annotations. Check `gained` and `lost` alongside them because the timing comparison excludes unmatched positions.
+
+### Compare asynchronous correction
+
+Append `--background` to a serial `--small` run and repeat with `--held`. Each pair runs the balanced baseline first. Both runs trace pre-VAD admission and formal decoder inputs. Check `same_admission`, `same_windows` and `same_formals` before attributing differences to corrections.
+
+When a missed block triggers a silence flush and immediate decode, the experiment links the last candidate to its formal event by segment ID and text. After delivery, a separate worker retries Silero with the preceding block as context. If it finds at least 120 ms in the missed block, a second warmed four-thread model decodes the original window plus that block. The worker appends text following a unique match for the last four live units (or the entire shorter caption), ignoring case and punctuation. This can introduce duplicates or unrelated speech. A newer revision invalidates the job. At most two jobs can be outstanding. Edits stay in a separate in-memory view and never feed live prompts or history.
+
+Compare `live` and `edited` against `baseline` using the matched positions above. Original units retain formal delivery times. Added units use correction arrival from playback onset, with `after_formal_s` measuring the additional wait. `during_live` counts corrections delivered by live shutdown. Process CPU includes concurrent work through shutdown. Add `drain_cpu_s` for jobs finishing later. Check `job_drops` alongside live drops and backlog.
