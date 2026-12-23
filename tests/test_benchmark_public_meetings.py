@@ -8,7 +8,7 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from benchmark_public_meetings import RATE, _Lookback, _Trace, _german, _mandarin, bench, manager
+from benchmark_public_meetings import RATE, _Lookback, _Trace, _german, _mandarin, _matches, bench, manager
 from meetingbro.audio.vad import SpeechSpan
 from meetingbro.audio.capture import AudioChunk
 from meetingbro.asr.base import ASRSegment
@@ -97,3 +97,32 @@ class PublicMeetingTests(unittest.TestCase):
                 expected = [] if extent < 1920 else [SpeechSpan(0, 1920)]
                 self.assertEqual(detector.detect(np.zeros(RATE), RATE), expected)
                 self.assertEqual(detector.detect(block, RATE), [SpeechSpan(0, RATE)])
+
+    def test_supplement_keeps_flush_and_never_replays_previous_block(self):
+        class Detector:
+            def detect(self, samples, rate):
+                return [SpeechSpan(0, len(samples))] if samples[0] == 1 else []
+
+        for supplement, cap, length in [(False, 2, RATE), (True, 2, 2 * RATE), (True, 1.5, RATE)]:
+            with self.subTest(supplement=supplement, cap=cap):
+                trace = _Trace(3 * RATE)
+                with trace.observe(supplement=supplement):
+                    vad = manager.PreVadSegmenter(sample_rate=RATE, detector=Detector(),
+                                                  max_segment_seconds=cap)
+                    blocks = [AudioChunk(np.full(RATE, n, dtype="float32"), RATE, n - 1)
+                              for n in (1, 2, 3)]
+                    self.assertEqual(vad.push(blocks[0]), [])
+                    flushed, = vad.push(blocks[1])
+                    self.assertTrue(vad.silence_boundary)
+                    self.assertEqual(flushed.start_time, 0)
+                    np.testing.assert_array_equal(flushed.samples, np.repeat([1, 2], RATE)[:length])
+                    self.assertEqual(trace.admitted.sum(), length)
+                    self.assertEqual(vad.push(blocks[2]), [])
+                    self.assertEqual(vad.finish(), [])
+
+    def test_arrival_alignment_uses_reference_positions_and_edit_ties(self):
+        self.assertEqual(_matches("en", "one two three four", [("One", 2), ("THREE!", 7)]),
+                         {0: 2, 2: 7})
+        # Two substitutions beat a tied deletion and insertion.
+        self.assertEqual(_matches("de", "eins zwei", [("zwei eins", 5)]), {})
+        self.assertEqual(_matches("zh", "ABC", [("AB", 1), ("XC", 4)]), {0: 1, 1: 1, 2: 4})

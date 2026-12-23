@@ -50,6 +50,28 @@ Intervals include pauses. We removed 11 silence markers and two other tagged eve
 
 All eight paced runs had zero source, input and event drops and at least one timestamp correction. First formal includes leading silence. These single runs cannot establish preview or sentence-end latency percentiles. The CPU times exclude the extra offline control.
 
+## Supplementing speech at a silence boundary
+
+**Keep the baseline.** Appending recovered speech at the existing pre-VAD flush reduced total edits by eight in Mandarin and twelve in AMI. Mandarin process CPU time more than doubled. In AMI, 17 correctly recognized words arrived more than 750 ms later. Both meetings lost some previously correct units.
+
+| Baseline → supplement | CER or WER | Deletions / insertions / substitutions | First formal (s) | Process CPU (s) | Peak backlog (s) |
+|---|---:|---:|---:|---:|---:|
+| Mandarin | 61.40% → 58.60% | 123 / 0 / 52 → 84 / 1 / 82 | 11.53 → 11.63 | 62.0 → 140.4 | 0.75 → 1.50 |
+| AMI | 50.00% → 47.42% | 164 / 6 / 63 → 138 / 9 / 74 | 4.05 → 4.22 | 101.8 → 113.7 | 2.25 → 3.75 |
+| German | 33.47% unchanged | 47 / 5 / 29 unchanged | 18.41 → 18.41 | 71.8 → 77.5 | 0.75 → 1.50 |
+| German held out | 18.18% unchanged | 3 / 1 / 8 unchanged | 9.47 → 9.59 | 26.7 → 27.8 | 0.75 → 0.75 |
+
+| Correct reference positions | Gained / lost | Common | Later / later by >750 ms | Arrival difference p50 / p95 / max (ms) |
+|---|---:|---:|---:|---:|
+| Mandarin | 27 / 18 | 92 | 39 / 0 | −23 / +31 / +31 |
+| AMI | 27 / 12 | 227 | 81 / 17 | −62 / +906 / +906 |
+| German | 0 / 0 | 166 | 134 / 0 | +79 / +360 / +360 |
+| German held out | 0 / 0 | 55 | 39 / 0 | +125 / +172 / +172 |
+
+We ran one serial pair per excerpt with the PR66 setup. A later arrival counts any positive difference. The second count requires more than one capture block. Units in one caption share a delivery time. Even with identical admitted durations and scores in German, timing varied. These runs cannot separate small delays from run-to-run variation.
+
+**Preserving pre-VAD flushes still changes decoder scheduling.** The balanced profile can decode a single chunk at 1 s or accumulate chunks to 2 s. Extending a 750 ms chunk can cross the first threshold. Mandarin admitted audio rose from 47.16 to 61.62 s and formal windows from 14 to 28. AMI rose from 86.21 to 92.84 s and 18 to 20 windows. The AMI supplement triggered a backlog warning and recovered. All eight replays had zero source, input and event drops.
+
 ## Local reproduction
 
 Keep recordings, reference text and session databases local. AMI uses [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Apply [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) as stated by OpenSLR for AISHELL-4 despite the [mirror's Apache tag](https://huggingface.co/datasets/AISHELL/AISHELL-4). VoxPopuli lists CC0 and points to the [European Parliament legal notice](https://www.europarl.europa.eu/legal-notice/en/) for source recordings.
@@ -74,3 +96,9 @@ Append `--trace` to a serial `--small` run for the baseline and inner-VAD contro
 `first` is the adapter output after internal VAD and timestamp recovery. `selected` includes session retry replacements. `screened` applies the session filler and quality predicates. The top-level score uses persisted text, including any rescue and deduplication. Each stage realigns the entire transcript.
 
 `windows` lists formal input durations, retry flags and segment counts. `admitted_s` counts source time retained by pre-VAD before concatenation. For Mandarin and AMI, `coverage` reports excluded duration and root mean square amplitude relative to full scale. German clip boundaries do not identify speech spans.
+
+### Compare a supplement at the existing silence boundary
+
+Append `--compare` to a serial `--small` run. Repeat with `--held` for German rows 12 through 15. Each pair runs the baseline first. When a missed block triggers a silence flush, the experiment retries VAD with one preceding block as context. It appends recovered audio from the current block with normal padding only if it fits the 8 s cap. This adds a detector call without waiting for more audio. Longer inputs can still change downstream accumulation and decoding time.
+
+`common_delta_s` compares formal event arrival times from playback onset. We align each saved transcript to the reference independently and subtract baseline arrival from candidate arrival for each reference position recognized correctly in both. Positive values mean later captions. Repeated words can make the alignment ambiguous. These differences require no model timestamps or word-end annotations. Check `gained` and `lost` alongside them because the timing comparison excludes unmatched positions.
