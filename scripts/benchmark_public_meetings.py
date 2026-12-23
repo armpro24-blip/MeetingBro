@@ -101,6 +101,9 @@ class _Lookback:
         spans = self.detector.detect(samples, sample_rate)
         if spans or previous is None:
             return spans
+        return self.retry(previous, samples, sample_rate)
+
+    def retry(self, previous, samples, sample_rate):
         offset = len(previous)
         joined = np.concatenate((previous, samples))
         # Require the usual 120 ms minimum inside this block, beyond edge padding.
@@ -119,16 +122,37 @@ class _Trace:
         self.stages = {"first": [], "selected": [], "screened": []}
 
     @contextmanager
-    def observe(self, lookback=False):
+    def observe(self, lookback=False, *, supplement=False):
         trace = self
 
         class Segmenter(manager.PreVadSegmenter):
             def __init__(self, **kwargs):
                 super().__init__(**kwargs)
+                self.previous = None
                 if lookback:
                     self._detector = _Lookback(self._detector)
 
+            def push(self, chunk):
+                self.admitted_current = False
+                out = super().push(chunk)
+                if not supplement:
+                    return out
+                previous, self.previous = self.previous, chunk.samples
+                # Only extend a baseline silence flush triggered by a missed block.
+                if previous is None or not out or not self.silence_boundary or self.admitted_current:
+                    return out
+                spans = _Lookback(self._detector).retry(previous, chunk.samples, self._sample_rate)
+                if spans:
+                    left = max(0, spans[0].start_frame - self._pre_speech_pad_frames)
+                    right = min(len(chunk.samples), spans[-1].end_frame + self._post_speech_pad_frames)
+                    if len(out[-1].samples) + right - left <= self._max_segment_seconds * self._sample_rate:
+                        out[-1].samples = np.concatenate((out[-1].samples, chunk.samples[left:right]))
+                        start = round(chunk.start_time * self._sample_rate)
+                        trace.admitted[start + left:start + right] = True
+                return out
+
             def _append_speech_samples(self, samples, start_time):
+                self.admitted_current = True
                 # Before concatenation: the flushed chunk can bridge real gaps.
                 start = round(start_time * self._sample_rate)
                 trace.admitted[start:start + len(samples)] = True
@@ -208,6 +232,59 @@ def _score(language, ref, hyp):
     return scores
 
 
+def _matches(language, reference, arrivals):
+    """Align persisted units to reference positions with the benchmark edit cost."""
+    units = bench.ba.asr_metrics._chars if language == "zh" else bench.ba.asr_metrics._words
+    ref = units(reference)
+    hyp = [(token, t) for text, t in arrivals for token in units(text)]
+    costs = [[(j, 0) for j in range(len(hyp) + 1)]]
+    for i, word in enumerate(ref, 1):
+        prev, row = costs[-1], [(i, i)]
+        for j, (guess, _) in enumerate(hyp, 1):
+            sub, d = prev[j - 1]
+            delete, dd = prev[j]
+            insert, di = row[-1]
+            row.append(min((sub + (word != guess), d), (delete + 1, dd + 1), (insert + 1, di)))
+        costs.append(row)
+
+    matches = {}
+    i, j = len(ref), len(hyp)
+    while i and j:
+        same = ref[i - 1] == hyp[j - 1][0]
+        sub, d = costs[i - 1][j - 1]
+        delete, dd = costs[i - 1][j]
+        if costs[i][j] == (sub + (not same), d):
+            if same:
+                matches[i - 1] = hyp[j - 1][1]
+            i, j = i - 1, j - 1
+        elif costs[i][j] == (delete + 1, dd + 1):
+            i -= 1
+        else:
+            j -= 1
+    return matches
+
+
+def _compare(path, adapter, language, ref, frames):
+    results, matched = {}, []
+    for mode in ("baseline", "supplement"):
+        trace = _Trace(frames)
+        arrivals = []
+        with closing(bench.ba.Storage(path.with_suffix(f".{mode}.db"))) as db, (
+                trace.observe(supplement=mode == "supplement")):
+            hyp, stats = asyncio.run(bench._run(path, adapter, db, language, 0.30, arrivals=arrivals))
+        results[mode] = dict(stats, **_score(language, ref, hyp),
+                             admitted_s=int(trace.admitted.sum()) / RATE, windows=len(trace.windows))
+        matched.append(_matches(language, ref, arrivals))
+    base, candidate = matched
+    delta = [candidate[i] - base[i] for i in base.keys() & candidate.keys()]
+    results.update(common=len(delta), gained=len(candidate) - len(delta), lost=len(base) - len(delta),
+                   later=sum(d > 0 for d in delta),
+                   later_over_block=sum(d > bench.ba.PROFILE_CHUNK_SECONDS for d in delta),
+                   common_delta_s=dict(zip(("p50", "p95", "max"), np.percentile(delta, [50, 95, 100])))
+                   if delta else None)
+    return results
+
+
 def main():
     """Report input identities and optional scores without exporting speech or text."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -216,8 +293,11 @@ def main():
     parser.add_argument("--small", type=Path)
     parser.add_argument("--trace", action="store_true", help="Report stage scores and pre-VAD coverage")
     parser.add_argument("--lookback", action="store_true", help="Retry missed pre-VAD blocks with left context")
+    parser.add_argument("--compare", action="store_true", help="Pair baseline with silence-flush supplement")
     parser.add_argument("--held", action="store_true", help="Score only German rows 12 through 15")
     args = parser.parse_args()
+    if args.compare and (not args.small or args.trace):
+        parser.error("--compare requires --small and excludes --trace")
     if args.lookback and not args.trace:
         parser.error("--lookback requires --trace")
     if args.trace and not args.small:
@@ -238,6 +318,10 @@ def main():
             if args.small:
                 path = Path(tmp) / f"{language}.wav"
                 sf.write(path, samples, RATE)
+                if args.compare:
+                    row.update(_compare(path, adapter, language, ref, len(samples)))
+                    print(json.dumps(row), flush=True)
+                    continue
                 trace = _Trace(len(samples)) if args.trace else None
                 with closing(bench.ba.Storage(path.with_suffix(".db"))) as db, (
                         trace.observe(args.lookback) if trace else nullcontext()):
