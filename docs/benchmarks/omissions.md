@@ -244,6 +244,23 @@ Both streams produced identical normalized tokens across arms on all seven pairs
 
 Append `--lazy` to both live commands above. We ran arms sequentially on the same four logical processors, alternating order across the six clips. Routing matched, peak backlog reached 2.25 s and neither arm dropped blocks or reported busy warnings. Formal lag covers 155 and 33 common matches. The six-clip p95 difference was only 16 ms in one paired run. Keep defaults unchanged.
 
+## Can alignment reuse the latest secondary encoding?
+
+Exact reuse saved **zero encoder calls** across seven live AMI pairs. The decoder applies voice activity detection to a formal window. PR64 aligns the delivered segment against its slice of routed audio. These boundaries can differ. None of the four alignment requests matched the latest secondary features.
+
+| Paced replay | Decoder / alignment encodes | D / I / S | WER | Formal lag p50 / p95 (s) | CPU seconds |
+|---|---:|---:|---:|---:|---:|
+| ES2002b, 197 words: PR64 lazy | 6 / 3 | 30 / 3 / 12 | 22.8% | 5.85 / 8.93 | 117.48 |
+| Exact reuse | 6 / 3 | 30 / 3 / 12 | 22.8% | 5.46 / 8.49 | 112.86 |
+| ES2002c, 45 words: PR64 lazy | 2 / 1 | 7 / 1 / 5 | 28.9% | 4.00 / 6.34 | 33.84 |
+| Exact reuse | 2 / 1 | 7 / 1 / 5 | 28.9% | 3.74 / 6.05 | 33.14 |
+
+Both streams matched in normalized tokens and routing across arms. Both kept “for us” at 2155 s and “here” at 314 s. A separate live ES2002c replay at 1623.4 s kept all three “no” replies. Each arm skipped alignment for that reply.
+
+Use `--reuse` in place of `--lazy` in both commands above. We ran one serial pair per clip with the same affinity and alternating order as above. Lag covers 155 and 33 common matches. The counters measure actual secondary encoder calls below the retry cache. The benchmark holds one extra state per clip and requires identical feature shape, dtype and bytes. A mismatch falls back to PR64 alignment, including after retries.
+
+As a positive control we fed the same 12 seconds of ES2002c headset 3 at 1623.4 s to the encoder and aligner with the fixed text “test alignment”. Reuse eliminated one alignment encode and preserved every word, timestamp and probability. With zero hits in paced replay, reuse cannot explain the timing differences. Keep application defaults unchanged.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.

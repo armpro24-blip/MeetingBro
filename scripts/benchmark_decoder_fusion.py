@@ -1,4 +1,4 @@
-"""Compare PR62 re-encoding with native word timestamps during paced AMI replay."""
+"""Compare secondary word alignment strategies during paced AMI replay."""
 import argparse
 import asyncio
 from collections import Counter
@@ -9,6 +9,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import tempfile
+from threading import Lock
 import time
 
 import numpy as np
@@ -65,6 +66,41 @@ def native_words(decoded, event):
     return result
 
 
+def instrument_encoders(decoder, aligner, mode):
+    """Count secondary CPU calls below the retry cache on clip-local copies."""
+    secondary = copy(decoder)
+    secondary._model = copy(decoder._model)
+    alignment = copy(aligner)
+    counts = dict(decode_encodes=0, alignment_encodes=0, hits=0)
+    latest = None
+    lock = Lock()
+
+    def key(features):
+        return features.shape, features.dtype, features.tobytes()
+
+    def decode(features):
+        nonlocal latest
+        output = decoder._model.encode(features)
+        counts["decode_encodes"] += 1
+        if mode == "reuse":
+            with lock:
+                latest = (key(features), output)
+        return output
+
+    def encode(features):
+        if mode == "reuse":
+            with lock:
+                if latest is not None and latest[0] == key(features):
+                    counts["hits"] += 1
+                    return latest[1]
+        counts["alignment_encodes"] += 1
+        return aligner.encode(features)
+
+    secondary._model.encode = decode
+    alignment.encode = encode
+    return secondary, alignment, counts
+
+
 async def run(inputs, mixed, models, mode):
     """Time both sessions and a serial fusion worker through last delivery."""
     native = mode == "native"
@@ -73,11 +109,14 @@ async def run(inputs, mixed, models, mode):
     primary, pending, flags, decoded = [], [], [], []
     routing = routes(*inputs.values(), mixed, flags, "context")
     secondary = native_adapter(models[1], decoded) if native else models[1]
+    alignment, calls = models[2]._model, {}
+    if mode in ("lazy", "reuse"):
+        secondary, alignment, calls = instrument_encoders(secondary, alignment, mode)
     remote = list(inputs.values())[1]
 
     def deliver(event, history, available, words):
         nonlocal skipped
-        if mode == "lazy":
+        if mode in ("lazy", "reuse"):
             text = unambiguous_text(models[2]._model, history, event)
             if text is not None:
                 skipped += 1
@@ -86,7 +125,7 @@ async def run(inputs, mixed, models, mode):
             n = min(len(available), int(event["received"] // CHUNK))
             audio = remote[:n*BLOCK].copy()
             audio.reshape(n, BLOCK)[np.logical_not(available[:n])] = 0
-            words = align(models[2]._model, audio, event)
+            words = align(alignment, audio, event)
         text = fuse_words(history, event, words)
         return dict(event, text=text, received=time.monotonic() - clock())
 
@@ -108,7 +147,7 @@ async def run(inputs, mixed, models, mode):
         fused = [job.result() for job in pending]
         cpu = time.process_time() - before
     return dict(zip(inputs, (tokens(primary), tokens(fused)))), flags, dict(
-        cpu_s=cpu, skipped=skipped, events=len(fused), peak_s=max(s[3]["peak_backlog_s"] for s in streams),
+        **calls, cpu_s=cpu, skipped=skipped, events=len(fused), peak_s=max(s[3]["peak_backlog_s"] for s in streams),
         busy=sum(s[3]["notices"]["asr_busy"] for s in streams))
 
 
@@ -117,7 +156,9 @@ async def main():
     for name in ("directory", "archive", "small"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--independent", action="store_true")
-    parser.add_argument("--lazy", action="store_true", help="Compare PR62 with conditional alignment instead of native timing")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--reuse", action="store_true", help="Compare live lazy alignment with exact encoder reuse")
+    modes.add_argument("--lazy", action="store_true", help="Compare PR62 with conditional alignment instead of native timing")
     args = parser.parse_args()
     import onnxruntime
     onnxruntime.disable_telemetry_events()
@@ -127,7 +168,10 @@ async def main():
         (216, 2), (314, 2), (2155, 3), (926, 3), (547.6, 2), (2029.1, 3)]
     _, reference = score_ami.timed_reference(args.archive, meeting)
     candidate = "lazy" if args.lazy else "native"
-    totals = {"pr62": Counter(), candidate: Counter()}
+    baseline = "pr62"
+    if args.reuse:
+        baseline, candidate = "lazy", "reuse"
+    totals = {baseline: Counter(), candidate: Counter()}
     lag = {mode: [] for mode in totals}
     secondary_lag = {mode: [] for mode in totals}
     for index, (start, channel) in enumerate(clips):
@@ -150,8 +194,8 @@ async def main():
             totals[mode].update(counts)
             totals[mode]["cpu_s"] += stats["cpu_s"]
             print(json.dumps(dict(start=start, mode=mode, **counts, **stats)), flush=True)
-        print(json.dumps(dict(start=start, identical=outputs["pr62"] == outputs[candidate])), flush=True)
-        for key in delays["pr62"].keys() & delays[candidate].keys():
+        print(json.dumps(dict(start=start, identical=outputs[baseline] == outputs[candidate])), flush=True)
+        for key in delays[baseline].keys() & delays[candidate].keys():
             word = words[key[0]]
             block = int(((word.start + word.end) / 2 - start) // CHUNK)
             for mode in totals:
