@@ -37,7 +37,7 @@ def score(language: str, reference: str, hypothesis: str) -> dict:
                 rate=errors / len(ref))
 
 
-async def _run(path, adapter, db, language, threshold, *, arrivals=None):
+async def _run(path, adapter, db, language, threshold, *, arrivals=None, observer=None):
     class Source(_PacedWav):
         peak = 0.0
 
@@ -64,6 +64,8 @@ async def _run(path, adapter, db, language, threshold, *, arrivals=None):
                 formal.append((elapsed, event.payload["end_time"]))
                 if arrivals is not None:
                     by_id[event.payload["id"]] = elapsed
+                if observer is not None:
+                    observer.formal(event.payload, source.start, elapsed)
             elif event.type == "error":
                 code = event.payload["code"]
                 if code not in {"asr_safeguard", "audio_all_silent", "audio_backlog", "audio_recovered"}:
@@ -79,6 +81,8 @@ async def _run(path, adapter, db, language, threshold, *, arrivals=None):
         raise RuntimeError("Incomplete replay or persisted preview")
     if arrivals is not None:
         arrivals.extend((s.text, by_id[s.id]) for s in segments)
+    if observer is not None:
+        observer.order = [s.id for s in segments]
     state = manager._state
     corrections = state.formal_timestamp_corrections
     return " ".join(s.text for s in segments), dict(
