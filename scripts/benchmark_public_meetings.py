@@ -1,18 +1,23 @@
 """Audit local public recordings, or pass --small DIR for paced formal ASR."""
 import argparse
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
+from copy import copy
 import hashlib
 import io
 import json
 from pathlib import Path
 import re
 import tempfile
+import time
+from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
 
 import benchmark_multilingual as bench
+from meetingbro.session import manager
+from meetingbro.audio.vad import SpeechSpan
 
 RATE = 16000
 DIGESTS = {
@@ -22,7 +27,7 @@ DIGESTS = {
 }
 
 
-def _mandarin(text: str) -> str:
+def _intervals(text: str):
     intervals = re.findall(r'xmin = ([\d.]+)\s+xmax = ([\d.]+)\s+text = "(.*)"', text)
     if len(intervals) != text.count('text = "'):
         raise ValueError("Unexpected TextGrid format")
@@ -31,8 +36,14 @@ def _mandarin(text: str) -> str:
         if float(start) < 106 and label:
             if float(end) > 106:
                 raise ValueError("Clipped reference")
-            turns.append((float(start), label.replace("<sil>", "").replace("<%>", "")))
-    return "".join(label for _, label in sorted(turns, key=lambda t: t[0]))
+            label = label.replace("<sil>", "").replace("<%>", "")
+            if label.strip():
+                turns.append((float(start), float(end), label))
+    return sorted(turns, key=lambda t: t[0])
+
+
+def _mandarin(text: str) -> str:
+    return "".join(label for _, _, label in _intervals(text))
 
 
 def _german(rows):
@@ -52,7 +63,7 @@ def _german(rows):
     return np.concatenate(audio), " ".join(refs)
 
 
-def _cases(data: Path, ami: Path):
+def _cases(data: Path, ami: Path, held: bool = False):
     import pyarrow.parquet as pq
 
     for name, digest in DIGESTS.items():
@@ -74,8 +85,127 @@ def _cases(data: Path, ami: Path):
         raise ValueError("Expected AMI EN2002a excerpt")
     yield "en", samples, fixture["ground_truth"]
 
-    rows = next(pq.ParquetFile(data / "de.parquet").iter_batches(batch_size=12))
-    yield "de", *_german(rows.to_pylist())
+    rows = next(pq.ParquetFile(data / "de.parquet").iter_batches(batch_size=16)).to_pylist()
+    yield "de", *_german(rows[12:16] if held else rows[:12])
+
+
+class _Lookback:
+    """Retry missed blocks with left context, admitting only current samples."""
+
+    def __init__(self, detector):
+        self.detector = detector
+        self.previous = None
+
+    def detect(self, samples, sample_rate):
+        previous, self.previous = self.previous, samples
+        spans = self.detector.detect(samples, sample_rate)
+        if spans or previous is None:
+            return spans
+        offset = len(previous)
+        joined = np.concatenate((previous, samples))
+        # Require the usual 120 ms minimum inside this block, beyond edge padding.
+        return [SpeechSpan(max(0, span.start_frame - offset), span.end_frame - offset)
+                for span in self.detector.detect(joined, sample_rate)
+                if span.end_frame - max(offset, span.start_frame) >= round(.12 * sample_rate)]
+
+
+class _Trace:
+    """Observe one serial replay. Keep text in memory only for scoring."""
+
+    def __init__(self, frames: int):
+        self.admitted = np.zeros(frames, dtype=bool)
+        self.windows = []
+        self.inputs = []
+        self.stages = {"first": [], "selected": [], "screened": []}
+
+    @contextmanager
+    def observe(self, lookback=False):
+        trace = self
+
+        class Segmenter(manager.PreVadSegmenter):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                if lookback:
+                    self._detector = _Lookback(self._detector)
+
+            def _append_speech_samples(self, samples, start_time):
+                # Before concatenation: the flushed chunk can bridge real gaps.
+                start = round(start_time * self._sample_rate)
+                trace.admitted[start:start + len(samples)] = True
+                return super()._append_speech_samples(samples, start_time)
+
+        class Session(bench.ba.SessionManager):
+            def _log_retry_outcome(self, realtime_segments, retry_segments):
+                self.first = realtime_segments
+                super()._log_retry_outcome(realtime_segments, retry_segments)
+
+            async def _transcribe_window(self, loop, samples, sample_rate, **kwargs):
+                trace.inputs.append((samples, kwargs["forced_language"], kwargs["prompt"]))
+                self.first = None
+                selected = await super()._transcribe_window(loop, samples, sample_rate, **kwargs)
+                first = selected if self.first is None else self.first
+                screened = [s for s in selected if not self._is_pure_filler(s.text, s.language)
+                            and self._classify_asr_segment(s) == "keep"]
+                trace.stages["first"].extend(s.text for s in first)
+                trace.stages["selected"].extend(s.text for s in selected)
+                trace.stages["screened"].extend(s.text for s in screened)
+                trace.windows.append(dict(seconds=len(samples) / sample_rate,
+                                          retry=self.first is not None, first=len(first),
+                                          selected=len(selected), screened=len(screened)))
+                return selected
+
+        with patch.object(manager, "PreVadSegmenter", Segmenter), patch.object(
+                bench.ba, "SessionManager", Session):
+            yield
+
+    def control(self, adapter, language, ref):
+        # Replay the exact conditioned inputs after timing ends, including empty results.
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        opts = VadOptions(threshold=adapter._vad_threshold,
+                          min_speech_duration_ms=adapter._vad_min_speech_ms,
+                          min_silence_duration_ms=adapter._vad_min_silence_ms,
+                          speech_pad_ms=adapter._vad_speech_pad_ms)
+        plain = copy(adapter)
+        plain._model = copy(adapter._model)
+
+        def decode(samples, **kwargs):
+            kwargs["vad_filter"] = False
+            return adapter._model.transcribe(samples, **kwargs)
+
+        plain._model.transcribe = decode
+        text = []
+        start = time.process_time()
+        for window, (samples, forced, prompt) in zip(self.windows, self.inputs, strict=True):
+            spans = get_speech_timestamps(samples, opts)
+            window["inner_s"] = sum(s["end"] - s["start"] for s in spans) / RATE
+            segments = plain.transcribe(samples, RATE, forced_language=forced, initial_prompt=prompt)
+            text.extend(s.text for s in segments)
+        return dict(cpu_s=time.process_time() - start, **_score(language, ref, " ".join(text)))
+
+    def coverage(self, samples, intervals):
+        active = np.zeros(len(samples), dtype=np.int16)
+        for start, end in intervals:
+            active[round(start * RATE):round(end * RATE)] += 1
+        result = {}
+        for name, mask in (("single", active == 1), ("overlap", active > 1)):
+            excluded = samples[mask & ~self.admitted].astype(float)
+            result[name] = dict(annotated_s=int(mask.sum()) / RATE,
+                                excluded_s=len(excluded) / RATE,
+                                excluded_rms=float(np.sqrt(np.mean(excluded ** 2))) / 32768
+                                if excluded.size else None)
+        return result
+
+    def report(self, language, ref):
+        return dict(windows=self.windows, admitted_s=int(self.admitted.sum()) / RATE,
+                    stages={name: _score(language, ref, " ".join(text))
+                            for name, text in self.stages.items()})
+
+
+def _score(language, ref, hyp):
+    scores = bench.score(language, ref, hyp)
+    scores["substitutions"] = scores["errors"] - scores["insertions"] - scores["deletions"]
+    return scores
 
 
 def main():
@@ -84,8 +214,17 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("ami", type=Path)
     parser.add_argument("--small", type=Path)
+    parser.add_argument("--trace", action="store_true", help="Report stage scores and pre-VAD coverage")
+    parser.add_argument("--lookback", action="store_true", help="Retry missed pre-VAD blocks with left context")
+    parser.add_argument("--held", action="store_true", help="Score only German rows 12 through 15")
     args = parser.parse_args()
-    cases = list(_cases(args.data, args.ami))
+    if args.lookback and not args.trace:
+        parser.error("--lookback requires --trace")
+    if args.trace and not args.small:
+        parser.error("--trace requires --small")
+    cases = list(_cases(args.data, args.ami, args.held))
+    if args.held:
+        cases = cases[-1:]
     if args.small:
         import onnxruntime
         onnxruntime.disable_telemetry_events()
@@ -99,10 +238,24 @@ def main():
             if args.small:
                 path = Path(tmp) / f"{language}.wav"
                 sf.write(path, samples, RATE)
-                with closing(bench.ba.Storage(path.with_suffix(".db"))) as db:
+                trace = _Trace(len(samples)) if args.trace else None
+                with closing(bench.ba.Storage(path.with_suffix(".db"))) as db, (
+                        trace.observe(args.lookback) if trace else nullcontext()):
                     hyp, stats = asyncio.run(bench._run(path, adapter, db, language, 0.30))
                 row.update(stats)
-                row.update(bench.score(language, ref, hyp))
+                row.update(_score(language, ref, hyp))
+                if trace:
+                    row.update(lookback=args.lookback, held=args.held)
+                    if not args.lookback and not args.held:
+                        row["no_inner_vad"] = trace.control(adapter, language, ref)
+                    row.update(trace.report(language, ref))
+                    if language == "zh":
+                        turns = _intervals((args.data / "zh.TextGrid").read_text(encoding="utf-8"))
+                        row["coverage"] = trace.coverage(samples, [(a, b) for a, b, _ in turns])
+                    elif language == "en":
+                        fixture, = json.loads((args.ami / "manifest.json").read_text(encoding="utf-8"))["fixtures"]
+                        row["coverage"] = trace.coverage(samples, [
+                            (t["start"], t["end"]) for t in fixture["speaker_turns"]])
             print(json.dumps(row), flush=True)
 
 
