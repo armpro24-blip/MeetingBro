@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
 import soundfile as sf
@@ -177,16 +178,80 @@ class BackgroundTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool:
             asyncio.run(run(pool))
 
-    def test_pair_keeps_live_windows_and_delivers_only_recovered_suffix(self):
+    def _idle_cpus(self):
+        cpu = Mock()
+        cpu.Process.return_value.cpu_affinity.return_value = range(4)
+        cpu.cpu_percent.return_value = [0] * 4
+        self.enterContext(patch.dict(sys.modules, {"psutil": cpu}))
+
+    def test_gate_never_queues_and_discards_restored_revision(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        import time
+        from background_recovery import _Admission, _View
+
+        self._idle_cpus()
+
+        async def run(pool):
+            gate = _Admission()
+            calls = []
+
+            def recover(language, text):
+                calls.append(text)
+                return "extra"
+
+            view = _View(pool, recover, "en", gate)
+            view.session = SimpleNamespace(
+                _state=SimpleNamespace(audio_input_backlog_seconds=0, asr_realtime_factor=.3),
+                _cfg=SimpleNamespace(fast_preview_max_backlog_seconds=.5,
+                                     fast_preview_max_asr_realtime_factor=.65),
+                _asr_safeguard_active=lambda: False)
+            start = time.monotonic()
+            for key, score in (("sure", -.2), ("weak", -.8), ("next", -.8)):
+                view.pending[key] = (key, score)
+                view.formal(dict(id=key, text=key), start, 0)
+            for text in ("changed", "weak"):
+                view.formal(dict(id="weak", text=text), start, 0)
+            await asyncio.wait_for(asyncio.gather(*view.jobs), 2)
+            self.assertEqual(calls, ["weak"])
+            self.assertEqual(view.rejected, {"confident": 1, "busy": 1})
+            self.assertEqual(view.stale, 1)
+            self.assertEqual(view.arrivals, [])
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            asyncio.run(run(pool))
+
+    def test_admission_pressure_and_confidence(self):
+        from types import SimpleNamespace
+        from background_recovery import _Admission
+
+        state = SimpleNamespace(audio_input_backlog_seconds=.5, asr_realtime_factor=.65)
+        session = SimpleNamespace(_state=state, _cfg=SimpleNamespace(
+            fast_preview_max_backlog_seconds=.5, fast_preview_max_asr_realtime_factor=.65),
+            _asr_safeguard_active=lambda: False)
+        self._idle_cpus()
+        gate = _Admission()
+        self.assertIsNone(gate.reject(session, -.71))
+        self.assertEqual(gate.reject(session, -.7), "confident")
+        self.assertEqual(gate.reject(session, None), "unknown_confidence")
+        gate.usage = lambda percpu: [10] * 4 + [0] * 4
+        self.assertEqual(gate.reject(session, -.71), "cpu")
+        state.asr_realtime_factor = .66
+        self.assertEqual(gate.reject(session, -.71), "live_rtf")
+        state.audio_input_backlog_seconds = .51
+        self.assertEqual(gate.reject(session, -.71), "backlog")
+        session._asr_safeguard_active = lambda: True
+        self.assertEqual(gate.reject(session, -.71), "safeguard")
+
+    def test_triplet_keeps_live_windows_and_delivers_only_recovered_suffix(self):
         from tempfile import TemporaryDirectory
         import time
-        from unittest.mock import patch
         from background_recovery import Recovery
         from meetingbro.audio.vad import SileroSpeechDetector
 
         class Live:
             def transcribe(self, samples, rate, **kwargs):
-                return [ASRSegment(0, 1.4, "Hello.", "en", .99)]
+                return [ASRSegment(0, 1.4, "Hello.", "en", .45, avg_logprob=-.76)]
 
         class Background:
             def transcribe(self, samples, rate, **kwargs):
@@ -201,17 +266,18 @@ class BackgroundTests(unittest.TestCase):
                 yield AudioChunk(samples, RATE, .75 * i)
             source.complete = True
 
+        self._idle_cpus()
         recovery = Recovery.__new__(Recovery)
         recovery.detector = object()
         recovery.adapter = Background()
         with TemporaryDirectory() as tmp, patch.object(bench._PacedWav, "stream", stream), (
                 patch.object(SileroSpeechDetector, "detect", side_effect=[
-                    [SpeechSpan(0, 12000)], [SpeechSpan(0, 12000)], []] * 2)), (
+                    [SpeechSpan(0, 12000)], [SpeechSpan(0, 12000)], []] * 3)), (
                 patch.dict(sys.modules, {"silero_vad": unittest.mock.Mock(
                     get_speech_timestamps=lambda *a, **k: [{"start": 0, "end": 24000}])})):
             wav = Path(tmp) / "sample.wav"
             sf.write(wav, np.zeros(36000), RATE)
-            report = recovery.compare(wav, Live(), "en", "hello world", 36000)
+            report = recovery.compare(wav, Live(), "en", "hello world", 36000, admission=True)
         for key in ("same_windows", "same_formals", "same_admission"):
             self.assertTrue(report[key])
         self.assertEqual(report["baseline"]["deletions"], 1)
@@ -221,3 +287,8 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual(report["edited"]["errors"], 0)
         self.assertEqual(report["edited"]["gained"], 1)
         self.assertEqual(report["live"]["common_delta_s"], report["edited"]["common_delta_s"])
+        gated = report["gated"]
+        self.assertTrue(gated["same_windows"] and gated["same_formals"] and gated["same_admission"])
+        self.assertEqual(gated["live"]["rejected"], {})
+        self.assertEqual(gated["edited"]["errors"], 0)
+        self.assertEqual(gated["edited"]["vs_ungated"]["common"], 2)
