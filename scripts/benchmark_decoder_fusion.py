@@ -16,7 +16,7 @@ import numpy as np
 from benchmark_paced_inputs import (
     BLOCK, CHUNK, SECONDS, _words, bench, evaluate, mix, read, replay, routes, score_ami,
 )
-from score_secondary import align, fuse_words, tokens
+from score_secondary import align, fuse_words, tokens, unambiguous_text
 
 
 def native_adapter(adapter, decoded):
@@ -65,8 +65,10 @@ def native_words(decoded, event):
     return result
 
 
-async def run(inputs, mixed, models, native):
+async def run(inputs, mixed, models, mode):
     """Time both sessions and a serial fusion worker through last delivery."""
+    native = mode == "native"
+    skipped = 0
     clock = lru_cache(maxsize=1)(time.monotonic)
     primary, pending, flags, decoded = [], [], [], []
     routing = routes(*inputs.values(), mixed, flags, "context")
@@ -74,6 +76,12 @@ async def run(inputs, mixed, models, native):
     remote = list(inputs.values())[1]
 
     def deliver(event, history, available, words):
+        nonlocal skipped
+        if mode == "lazy":
+            text = unambiguous_text(models[2]._model, history, event)
+            if text is not None:
+                skipped += 1
+                return dict(event, text=text, received=time.monotonic() - clock())
         if words is None:
             n = min(len(available), int(event["received"] // CHUNK))
             audio = remote[:n*BLOCK].copy()
@@ -100,7 +108,7 @@ async def run(inputs, mixed, models, native):
         fused = [job.result() for job in pending]
         cpu = time.process_time() - before
     return dict(zip(inputs, (tokens(primary), tokens(fused)))), flags, dict(
-        cpu_s=cpu, events=len(fused), peak_s=max(s[3]["peak_backlog_s"] for s in streams),
+        cpu_s=cpu, skipped=skipped, events=len(fused), peak_s=max(s[3]["peak_backlog_s"] for s in streams),
         busy=sum(s[3]["notices"]["asr_busy"] for s in streams))
 
 
@@ -109,6 +117,7 @@ async def main():
     for name in ("directory", "archive", "small"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--independent", action="store_true")
+    parser.add_argument("--lazy", action="store_true", help="Compare PR62 with conditional alignment instead of native timing")
     args = parser.parse_args()
     import onnxruntime
     onnxruntime.disable_telemetry_events()
@@ -117,7 +126,8 @@ async def main():
     clips = [(575.3, 3)] if args.independent else [
         (216, 2), (314, 2), (2155, 3), (926, 3), (547.6, 2), (2029.1, 3)]
     _, reference = score_ami.timed_reference(args.archive, meeting)
-    totals = {"pr62": Counter(), "native": Counter()}
+    candidate = "lazy" if args.lazy else "native"
+    totals = {"pr62": Counter(), candidate: Counter()}
     lag = {mode: [] for mode in totals}
     secondary_lag = {mode: [] for mode in totals}
     for index, (start, channel) in enumerate(clips):
@@ -126,8 +136,10 @@ async def main():
         mixed = await mix(*inputs.values())
         delays = {}
         previous = None
+        outputs = {}
         for mode in (reversed(totals) if index % 2 else totals):
-            runs, flags, stats = await run(inputs, mixed, models, mode == "native")
+            runs, flags, stats = await run(inputs, mixed, models, mode)
+            outputs[mode] = [r[0] for r in runs.values()]
             if previous is not None and flags != previous:
                 raise ValueError("Routing changed")
             previous = flags
@@ -138,7 +150,8 @@ async def main():
             totals[mode].update(counts)
             totals[mode]["cpu_s"] += stats["cpu_s"]
             print(json.dumps(dict(start=start, mode=mode, **counts, **stats)), flush=True)
-        for key in delays["pr62"].keys() & delays["native"].keys():
+        print(json.dumps(dict(start=start, identical=outputs["pr62"] == outputs[candidate])), flush=True)
+        for key in delays["pr62"].keys() & delays[candidate].keys():
             word = words[key[0]]
             block = int(((word.start + word.end) / 2 - start) // CHUNK)
             for mode in totals:

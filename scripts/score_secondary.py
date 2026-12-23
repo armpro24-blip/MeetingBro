@@ -10,9 +10,39 @@ import numpy as np
 from benchmark_paced_inputs import BLOCK, CHUNK, RATE, SECONDS, _words, bench, evaluate, read, score_ami
 
 
+def _tokenize(model, event):
+    from faster_whisper.tokenizer import Tokenizer
+
+    tokenizer = Tokenizer(model.hf_tokenizer, model.model.is_multilingual,
+                          task="transcribe", language="en")
+    tokens = tokenizer.encode(" " + event["text"].strip())
+    return tokenizer, tokens
+
+
+def unambiguous_text(model, history, event):
+    """Return the exact fused text if alignment cannot affect acceptance."""
+    if event["confidence"] <= 0.5:
+        return None
+    tokenizer, tokens = _tokenize(model, event)
+    # Match find_alignment splitting, including punctuation and contractions.
+    pieces, _ = tokenizer.split_to_word_tokens(tokens + [tokenizer.eot])
+    words = [w.strip() for w in pieces[:-1] if _words(w)]
+    text = " ".join(words)
+    keys = _words(text)
+    if keys != _words(event["text"]):
+        raise ValueError("Tokenization changed normalized text")
+    # Any copied word pair must share at least one normalized bigram.
+    pairs = set(zip(keys, keys[1:]))
+    for p in history:
+        if p["received"] < event["received"]:
+            phrase = _words(p["text"])
+            if not pairs.isdisjoint(zip(phrase, phrase[1:])):
+                return None
+    return text
+
+
 def align(model, audio, event):
     """Force-align only the delivered hypothesis to its routed audio."""
-    from faster_whisper.tokenizer import Tokenizer
     from faster_whisper.transcribe import pad_or_trim
 
     start = event["start_time"]
@@ -20,9 +50,7 @@ def align(model, audio, event):
     samples = audio[round(start * RATE):round(end * RATE)]
     if start < 0 or end <= start or samples.size < RATE // 50:
         raise ValueError("Missing audio for word alignment")
-    tokenizer = Tokenizer(model.hf_tokenizer, model.model.is_multilingual,
-                          task="transcribe", language="en")
-    tokens = tokenizer.encode(" " + event["text"].strip())
+    tokenizer, tokens = _tokenize(model, event)
     encoded = model.encode(pad_or_trim(model.feature_extractor(samples)))
     aligned, = model.find_alignment(tokenizer, [tokens], encoded, [samples.size // 160])
     words = [dict(text=w["word"], start=start + w["start"], end=start + w["end"],
