@@ -210,6 +210,25 @@ Lag uses 151, 56, 20 and 28 common matches, excluding newly recovered words. We 
 
 Append `--fusion HEADSET_DIRECTORY SMALL_MODEL_DIRECTORY` to the scoring command above. For each new cache replace `--held-out` with `--fresh 897.1` or `--fresh 1657.1` during paced replay.
 
+## Can secondary fusion reuse Whisper's decoder output?
+
+**Keep fusion experimental.** Native word timing saved 12.52 CPU seconds across six clips but added one deletion and raised p95 formal lag. At 2155 s the secondary stream delivered two segments instead of one and triggered a busy warning. The independent pair improved both lag measures at equal WER.
+
+| Clip set and method | Deletions | Insertions | Substitutions | WER | Formal lag p50 / p95 (s) | CPU seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| ES2002b, 197 words: PR62 live | 30 | 3 | 12 | 22.8% | 5.63 / 8.61 | 128.42 |
+| Native | 31 | 3 | 12 | 23.4% | 5.56 / 8.87 | 115.91 |
+| ES2002c, 45 words: PR62 live | 7 | 1 | 5 | 28.9% | 4.32 / 7.98 | 35.19 |
+| Native | 7 | 1 | 5 | 28.9% | 3.86 / 6.50 | 30.66 |
+
+Of the 154 and 33 common matches, 11 and six came from secondary speech. Their median lag fell from 5.42 to 5.02 s and from 7.04 to 4.74 s respectively. Routing matched, peak backlog reached 2.25 s in both modes and no blocks dropped. Single runs include timing variation: CPU differed by two seconds even at 216 s with no secondary deliveries.
+
+Formal decoding already returns token IDs and segment scores. It disables word timestamps. The separate streaming adapter requests words but discards their probabilities. With faster-whisper 1.2.1 and CTranslate2 4.7.1, an eight-second probe on ES2002b headset 2 at 314 s produced 27 tokens with one encode and one generation in both modes. Enabling `word_timestamps` added one `find_alignment` call on the same encoder output and supplied 20 words instead of zero. This saves an encoder pass over PR62. It still costs an internal alignment and can change segment boundaries and decoder seek.
+
+We enabled that option only on secondary formal windows, including retries. The benchmark requires each delivered segment to match one decoded result by text and confidence and checks word coverage. Both arms use PR62's unchanged fusion rule and earlier primary events. A serial worker now processes deliveries during paced replay. PR62 re-encodes each delivered segment on a third warmed model. Native fusion uses the secondary decoder's words. CPU covers both sessions and the worker. Lag runs from reference word end to primary arrival or completed secondary fusion, on common exact matches.
+
+We alternated order on the six ES2002b pairs. Before decoding we selected the next disjoint ES2002c window at 575.3 s by the same B/D overlap criterion. References served only for selection and scoring. Run `python scripts/benchmark_decoder_fusion.py HEADSET_DIRECTORY ami_public_manual_1.6.2.zip SMALL_MODEL_DIRECTORY` and repeat with `--independent`.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.

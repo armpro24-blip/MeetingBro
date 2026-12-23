@@ -18,7 +18,8 @@ import score_ami
 from asr_metrics import _words
 
 
-async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, route=None, trace=None):
+async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, route=None, trace=None,
+                 allowed_warnings=()):
     """Return saved tokens, event times, block arrivals and replay diagnostics."""
     ba = bench.ba
     rate = ba.TARGET_SR
@@ -67,7 +68,7 @@ async def replay(audio, adapter, db, paced, threshold, *, clock=time.monotonic, 
         await manager.stop()
     state = manager._state
     dropped = manager._audio_drop_total + manager._queue_drop_count + state.audio_input_queue_drop_total
-    if len(arrivals) * block < len(audio) or dropped or notices.keys() - {
+    if len(arrivals) * block < len(audio) or dropped or notices.keys() - set(allowed_warnings) - {
         "asr_safeguard", "audio_backlog", "audio_recovered", "audio_all_silent", "asr_repetition"
     }:
         raise RuntimeError(f"Incomplete replay: {len(arrivals)} blocks, {dropped} drops, {notices}")
