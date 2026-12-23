@@ -87,7 +87,14 @@ _NOTE_HEADINGS = {
     "de": ("Mögliche Entscheidungen", "Mögliche nächste Schritte", "Gesprächsauszüge"),
     "zh": ("可能的决策", "可能的跟进事项", "讨论摘录"),
 }
-_NOTE_BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n+")
+# Keep German ordinal dates intact; mirror HistoryModal.sentences for source links.
+_NOTE_BREAK = re.compile(
+    r"(?<=[.!?])"
+    r"(?!(?:(?<=\b[1-9]\.)|(?<=\b(?:0[1-9]|[12][0-9]|3[01])\.))[^\S\r\n]+"
+    r"(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b)"
+    r"\s+|(?<=[。！？])|\n+",
+    re.I,
+)
 _DECISION = re.compile(
     r"(?:we(?:['’]ve| have)? (?:decided|agreed|approved|chose)|decision:)\s+"
     r"|(?:wir haben (?:uns )?(?:beschlossen|entschieden|geeinigt)\b|beschluss:)[,: ]+"

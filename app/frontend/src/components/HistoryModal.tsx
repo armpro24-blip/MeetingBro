@@ -71,7 +71,9 @@ function timestamp(seconds: number) {
 }
 
 function sentences(text: string) {
-  return text.split(/(?<=[.!?])\s+|(?<=[。！？])|\n+/u).map(s => s.trim()).filter(Boolean);
+  // Match heuristic.py's _NOTE_BREAK, including German ordinal dates.
+  const boundary = /(?<=[.!?])(?!(?<=(?<![\p{L}\p{N}_])(?:0?[1-9]|[12][0-9]|3[01])\.)[^\S\r\n]+(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)(?![\p{L}\p{N}_]))\s+|(?<=[。！？])|\n+/iu;
+  return text.split(boundary).map(s => s.trim()).filter(Boolean);
 }
 
 function findSource(segments: TranscriptSegment[], start: string, end: string, quote: string) {

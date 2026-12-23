@@ -17,6 +17,19 @@ def transcript(*texts):
 
 
 class OfflineNotesTests(TestCase):
+    def test_german_date_decisions_without_owner(self):
+        for date in ("14. Mai", "1. März", "31. Dezember"):
+            with self.subTest(date=date):
+                decision = f"Wir haben beschlossen, am {date} 50 kg zu liefern."
+                segments = transcript(f"Stand 2. {decision} Danach folgt die Prüfung.")
+                segments[0].speaker_id = None
+                result = HeuristicSummarizer().finalize_meeting(segments, language="de")
+                self.assertEqual(result["action_items"], [])
+                self.assertEqual(result["final_summary"], (
+                    f"## Mögliche Entscheidungen\n- [0.0-4.0] {decision}\n\n"
+                    "## Gesprächsauszüge\n- [0.0-4.0] Stand 2.\n- [0.0-4.0] Danach folgt die Prüfung."
+                ))
+
     def test_punctuated_replay_without_speaker_labels(self):
         head = "for next quarter, and say agreed said Alice Wildreff to updated budget and Bob will review"
         tail = "the hiring plan, and said Arish."

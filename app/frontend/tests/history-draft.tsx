@@ -13,10 +13,12 @@ const line = { id: "line", text: "Monday", start_time: 0, end_time: 1, translati
 const row = (id: string, start_time: number, text: string) => ({
   id, start_time, end_time: start_time + 1, text, quality: "ok", translations: {},
 });
+const decision = "Wir haben beschlossen, am 14. Mai 50 kg zu liefern.";
 const transcript = [
   line, row("duplicate", 2, "Same."), row("other", 2, "Same."),
   row("de", 3.25, "Gut! Ich prüfe den Plan."),
   ...Array.from({ length: 20 }, (_, i) => row("context" + i, 5 + i, "Context.")),
+  row("date", 25, decision),
   row("zh", 26, "开始。我们决定周一发布。结束。"),
   row("head", 27, "I will send"), row("tail", 28, "the plan."),
 ];
@@ -43,6 +45,7 @@ window.fetch = async (url, init) => {
   if (path.endsWith("/summaries")) {
     if (path.includes("/Beta/")) return response([{ ...summary, content:
       "## Gesprächsauszüge\n- [3.2-4.2] Ich prüfe den Plan.\n\n## 可能的决策\n- [26.0-27.0] 我们决定周一发布。" +
+      "\n\n## Mögliche Entscheidungen\n- [25.0-26.0] " + decision +
       "\n\n## Possible follow-ups\n- [27.0-29.0] I will send the plan.",
     }]);
     return response([summary]);
@@ -140,6 +143,7 @@ async function run() {
   await click(".history__item:last-child");
   if (!document.querySelector(".selected")?.textContent?.includes("Beta")) throw Error("Navigation blocked");
   await jump("[3.2-4.2]", "Gut! Ich prüfe den Plan.");
+  await jump("[25.0-26.0]", decision);
   await jump("[26.0-27.0]", "开始。我们决定周一发布。结束。");
   await jump("[27.0-29.0]", "I will send", "the plan.");
   await jump("[27.0-29.0]", "I will send", "the plan.");
