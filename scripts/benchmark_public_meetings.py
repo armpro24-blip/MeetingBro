@@ -300,8 +300,11 @@ def main():
     parser.add_argument("--lookback", action="store_true", help="Retry missed pre-VAD blocks with left context")
     parser.add_argument("--compare", action="store_true", help="Pair baseline with silence-flush supplement")
     parser.add_argument("--background", action="store_true", help="Pair live replay with async corrections")
+    parser.add_argument("--admission", action="store_true", help="Add gated replay to --background")
     parser.add_argument("--held", action="store_true", help="Score only German rows 12 through 15")
     args = parser.parse_args()
+    if args.admission and not args.background:
+        parser.error("--admission requires --background")
     if args.background and (not args.small or args.trace or args.compare):
         parser.error("--background requires --small and excludes --trace and --compare")
     if args.compare and (not args.small or args.trace):
@@ -330,7 +333,7 @@ def main():
                 path = Path(tmp) / f"{language}.wav"
                 sf.write(path, samples, RATE)
                 if args.background:
-                    row.update(recovery.compare(path, adapter, language, ref, len(samples)))
+                    row.update(recovery.compare(path, adapter, language, ref, len(samples), admission=args.admission))
                     print(json.dumps(row), flush=True)
                     continue
                 if args.compare:

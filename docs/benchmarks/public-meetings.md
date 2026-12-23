@@ -94,6 +94,37 @@ All five edits arrived during live replay. The wait after the original caption w
 
 Within each pair, the pre-VAD admission mask, formal decoder samples and original captions matched exactly. The matched timing differences were identical for the live and edited views. No common unit arrived more than 750 ms later. We recorded zero source, input, event or job drops and zero stale edits. One serial pair per excerpt on the PR66 machine cannot establish the contention cost on less powerful CPUs.
 
+## Admission by live confidence and CPU availability
+
+**Keep admission experimental.** Across Mandarin and AMI, the gate cut correction jobs from 20 to 3 and process CPU from 205.8 to 164.6 s. The three jobs produced zero edits. Ungated correction recovered three characters and three words. In AMI the gate rejected ten jobs for high confidence and admitted one, so confidence in the recognized tail did not reliably rule out missing speech.
+
+We ran one serial triplet per excerpt with the PR66 setup: baseline, ungated (#69), then gated. All three live transcripts, pre-VAD masks and formal decoder inputs matched within each triplet. Gated scores equaled live scores. Counts give deletions / insertions / substitutions.
+
+| Excerpt | Live and gated CER or WER | Ungated edited CER or WER | Jobs / decodes / edits, ungated → gated | Gated rejections |
+|---|---:|---:|---:|---|
+| Mandarin | 61.40% (123 / 0 / 52) | 60.35% (118 / 0 / 54) | 9 / 3 / 2 → 2 / 1 / 0 | 5 confident, 1 busy, 1 high real-time factor |
+| AMI | 50.00% (164 / 6 / 63) | 49.36% (158 / 6 / 66) | 11 / 8 / 3 → 1 / 1 / 0 | 10 confident |
+| German | 33.47% (47 / 5 / 29) | unchanged | 0 / 0 / 0 in both | 0 |
+| German held out | 18.18% (3 / 1 / 8) | unchanged | 0 / 0 / 0 in both | 0 |
+
+| Baseline → ungated → gated | First formal (s) | Process CPU including drain (s) | Peak backlog (s) |
+|---|---:|---:|---:|
+| Mandarin | 11.563 → 11.547 → 11.547 | 62.1 → 75.9 → 66.7 | 0.75 throughout |
+| AMI | 4.031 → 4.031 → 4.015 | 98.1 → 129.9 → 97.9 | 2.25 throughout |
+| German | 18.391 → 18.484 → 18.453 | 75.9 → 75.3 → 74.6 | 1.50 → 0.75 → 0.75 |
+| German held out | 9.375 → 9.391 → 9.391 | 24.0 → 24.2 → 24.3 | 0.75 throughout |
+
+The table shows arrival differences at common correct positions (p50 / p95 in ms). Live and edited comparisons gave the same percentiles. All five ungated edits arrived during playback. The extra wait after formal delivery was 1.015 s in Mandarin and 0.969 s in AMI at both percentiles.
+
+| Excerpt | Common units | Ungated − baseline | Gated − baseline | Gated − ungated |
+|---|---:|---:|---:|---:|
+| Mandarin | 110 | 0 / +31 | 0 / +31 | −15 / +31 |
+| AMI | 239 | −15 / +31 | 0 / +31 | 0 / +30 |
+| German | 166 | +46.5 / +187 | +46 / +93 | −31 / +297 |
+| German held out | 55 | +16 / +16 | +16 / +17 | 0 / +32 |
+
+We observed zero source, input or event drops and zero stale edits. Timing varied even on German speech with zero jobs. No rejection involved CPU headroom or backlog, so this run cannot establish protection under sustained contention.
+
 ## Local reproduction
 
 Keep recordings, reference text and session databases local. AMI uses [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Apply [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) as stated by OpenSLR for AISHELL-4 despite the [mirror's Apache tag](https://huggingface.co/datasets/AISHELL/AISHELL-4). VoxPopuli lists CC0 and points to the [European Parliament legal notice](https://www.europarl.europa.eu/legal-notice/en/) for source recordings.
@@ -132,3 +163,11 @@ Append `--background` to a serial `--small` run and repeat with `--held`. Each p
 When a missed block triggers a silence flush and immediate decode, the experiment links the last candidate to its formal event by segment ID and text. After delivery, a separate worker retries Silero with the preceding block as context. If it finds at least 120 ms in the missed block, a second warmed four-thread model decodes the original window plus that block. The worker appends text following a unique match for the last four live units (or the entire shorter caption), ignoring case and punctuation. This can introduce duplicates or unrelated speech. A newer revision invalidates the job. At most two jobs can be outstanding. Edits stay in a separate in-memory view and never feed live prompts or history.
 
 Compare `live` and `edited` against `baseline` using the matched positions above. Original units retain formal delivery times. Added units use correction arrival from playback onset, with `after_formal_s` measuring the additional wait. `during_live` counts corrections delivered by live shutdown. Process CPU includes concurrent work through shutdown. Add `drain_cpu_s` for jobs finishing later. Check `job_drops` alongside live drops and backlog.
+
+### Experimental admission control
+
+Add `--admission` to `--background` with psutil on Windows or Linux. This adds a third replay after the baseline and ungated runs. Repeat with `--held`. The top-level `live` and `edited` results describe ungated recovery. Their counterparts under `gated` also report matched arrival differences against ungated recovery in `vs_ungated`.
+
+Each linked formal event can launch one job only when the worker is idle. The selected live tail must have a finite average log probability below -0.7, the adapter's confidence midpoint. This heuristic may miss omitted speech after a confident caption. The session safeguard must be inactive. Backlog and decode time per second of audio must stay within the session's fast preview limits. Idle capacity sampled over live decoding within CPU affinity must cover the four worker threads. A running job cannot be preempted if contention rises.
+
+`rejected` counts the first failed check for each skipped job. Admitted jobs still need VAD confirmation and a unique anchor before an edit can pass the revision guard.

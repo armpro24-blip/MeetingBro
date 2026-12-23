@@ -1,5 +1,7 @@
 """Benchmark-only, append-only correction view over a paced formal event stream."""
 import asyncio
+from collections import Counter
+import math
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import re
@@ -37,10 +39,44 @@ def _delta(base, candidate):
                 common_delta_s=_percentiles(delta))
 
 
+class _Admission:
+    """Sample idle logical CPUs over the live decode, within process affinity."""
+
+    def __init__(self):
+        import psutil
+
+        self.cpus = psutil.Process().cpu_affinity()
+        self.usage = psutil.cpu_percent
+
+    def begin(self):
+        self.usage(percpu=True)
+
+    def reject(self, session, logprob):
+        if logprob is None or not math.isfinite(logprob):
+            return "unknown_confidence"
+        # Adapter's confidence midpoint, before its fallback for missing scores.
+        if logprob >= -0.7:
+            return "confident"
+        state, cfg = session._state, session._cfg
+        if session._asr_safeguard_active():
+            return "safeguard"
+        if state.audio_input_backlog_seconds > cfg.fast_preview_max_backlog_seconds:
+            return "backlog"
+        rtf = state.asr_realtime_factor
+        if rtf is None or not 0 <= rtf <= cfg.fast_preview_max_asr_realtime_factor:
+            return "live_rtf"
+        busy = self.usage(percpu=True)
+        if sum(1 - busy[i] / 100 for i in self.cpus) < 4:  # _warm_model threads
+            return "cpu"
+        return None
+
+
 class _View:
     """One event loop owns every revision, including completion of worker jobs."""
 
-    def __init__(self, executor, recover, language):
+    def __init__(self, executor, recover, language, admission=None):
+        self.admission = admission
+        self.rejected = Counter()
         self.executor = executor
         self.recover = recover
         self.language = language
@@ -61,7 +97,16 @@ class _View:
         candidate = self.pending.pop(key, None)
         if candidate is None or candidate[0] != text:
             return
-        if sum(not task.done() for task in self.jobs) >= 2:
+        outstanding = sum(not task.done() for task in self.jobs)
+        if self.admission:
+            *candidate, logprob = candidate
+            reason = "busy" if outstanding else self.admission.reject(self.session, logprob)
+            if reason:
+                self.rejected[reason] += 1
+                self.dropped += 1
+                return
+        elif outstanding >= 2:
+            self.rejected["busy"] += 1
             self.dropped += 1
             return
 
@@ -87,8 +132,13 @@ class _View:
 
         class Session(bench.ba.SessionManager):
             async def _transcribe_window(self, loop, samples, sample_rate, **kwargs):
+                if view.admission:
+                    view.session = self
+                    view.admission.begin()
                 selected = await super()._transcribe_window(loop, samples, sample_rate, **kwargs)
                 self.tail = (selected[-1].text, samples, *view.miss) if selected and view.miss else None
+                if view.admission and self.tail:
+                    self.tail += (selected[-1].avg_logprob,)
                 return selected
 
             async def _reconcile_preview_candidate(self, candidate_segments):
@@ -106,6 +156,7 @@ class _View:
         await asyncio.gather(*self.jobs)
         stats.update(drain_s=time.monotonic() - start, drain_cpu_s=time.process_time() - cpu,
                      jobs=len(self.jobs), job_drops=self.dropped, stale=self.stale,
+                     rejected=dict(self.rejected),
                      decodes=self.decodes, applied=len(self.arrivals),
                      during_live=sum(t <= stats["wall_s"] for t, _ in self.arrivals),
                      correction_arrivals_s=[t for t, _ in self.arrivals],
@@ -136,25 +187,42 @@ class Recovery:
                                            forced_language=language)
         return _extension(language, original, " ".join(s.text for s in segments))
 
-    def compare(self, path, live, language, reference, frames):
-        """Score only after both replays, with no reference input to the worker."""
-        base, candidate = _Trace(frames), _Trace(frames)
+    def compare(self, path, live, language, reference, frames, *, admission=False):
+        """Score only after all replays, with no reference input to the worker."""
+        base = _Trace(frames)
         baseline = []
         with closing(bench.ba.Storage(path.with_suffix(".base.db"))) as db, base.observe():
             text, stats = asyncio.run(bench._run(path, live, db, language, .30, arrivals=baseline))
-        with (ThreadPoolExecutor(max_workers=1) as pool,
-                closing(bench.ba.Storage(path.with_suffix(".async.db"))) as db):
-            view = _View(pool, self._recover, language)
-            with candidate.observe(boundary=view.boundary):
-                hyp, concurrent, original, edited = asyncio.run(view.replay(path, live, db))
+
+        def replay(name, gate):
+            trace = _Trace(frames)
+            with (ThreadPoolExecutor(max_workers=1) as pool,
+                  closing(bench.ba.Storage(path.with_suffix(f".{name}.db"))) as db):
+                view = _View(pool, self._recover, language, gate)
+                with trace.observe(boundary=view.boundary):
+                    return trace, asyncio.run(view.replay(path, live, db))
+
+        ungated = replay("async", None)
+        if admission:
+            gated = replay("gated", _Admission())
         matched = _matches(language, reference, baseline)
-        return dict(
-            baseline=dict(stats, **_score(language, reference, text)),
-            live=dict(concurrent, **_score(language, reference, hyp),
-                      **_delta(matched, _matches(language, reference, original))),
-            edited=dict(**_score(language, reference, " ".join(t for t, _ in edited)),
-                        **_delta(matched, _matches(language, reference, edited))),
-            same_admission=np.array_equal(base.admitted, candidate.admitted),
-            same_windows=len(base.inputs) == len(candidate.inputs) and all(
-                np.array_equal(a[0], b[0]) for a, b in zip(base.inputs, candidate.inputs)),
-            same_formals=[t for t, _ in baseline] == [t for t, _ in original])
+
+        def report(trace, result):
+            hyp, concurrent, original, edited = result
+            return dict(
+                live=dict(concurrent, **_score(language, reference, hyp),
+                          **_delta(matched, _matches(language, reference, original))),
+                edited=dict(**_score(language, reference, " ".join(t for t, _ in edited)),
+                            **_delta(matched, _matches(language, reference, edited))),
+                same_admission=np.array_equal(base.admitted, trace.admitted),
+                same_windows=len(base.inputs) == len(trace.inputs) and all(
+                    np.array_equal(a[0], b[0]) for a, b in zip(base.inputs, trace.inputs)),
+                same_formals=[t for t, _ in baseline] == [t for t, _ in original])
+
+        row = dict(baseline=dict(stats, **_score(language, reference, text)), **report(*ungated))
+        if admission:
+            row["gated"] = report(*gated)
+            for key, before, after in zip(("live", "edited"), ungated[1][2:], gated[1][2:]):
+                row["gated"][key]["vs_ungated"] = _delta(
+                    _matches(language, reference, before), _matches(language, reference, after))
+        return row
