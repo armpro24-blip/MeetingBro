@@ -229,6 +229,21 @@ We enabled that option only on secondary formal windows, including retries. The 
 
 We alternated order on the six ES2002b pairs. Before decoding we selected the next disjoint ES2002c window at 575.3 s by the same B/D overlap criterion. References served only for selection and scoring. Run `python scripts/benchmark_decoder_fusion.py HEADSET_DIRECTORY ami_public_manual_1.6.2.zip SMALL_MODEL_DIRECTORY` and repeat with `--independent`.
 
+## When can fusion skip alignment?
+
+On four cached ES2002b secondary deliveries, re-encoding took 14.50 of 17.14 CPU seconds in PR62 fusion. We can skip that pass when segment confidence exceeds 0.5 and no earlier primary event shares a normalized pair of consecutive tokens. Every word then passes PR62's segment rule: suppressing a copy requires two adjacent words, each containing at least one normalized token. We use faster-whisper's own word splitting and retain full alignment whenever the text check is inconclusive.
+
+| Paced replay | D / I / S | WER | Formal lag p50 / p95 (s) | CPU seconds | Alignments skipped |
+|---|---:|---:|---:|---:|---:|
+| ES2002b, 197 words: PR62 live | 30 / 3 / 12 | 22.8% | 5.63 / 8.62 | 121.88 | 0/4 |
+| Conditional | 30 / 3 / 12 | 22.8% | 5.57 / 8.61 | 116.58 | 1/4 |
+| ES2002c, 45 words: PR62 live | 7 / 1 / 5 | 28.9% | 4.16 / 7.90 | 34.70 | 0/2 |
+| Conditional | 7 / 1 / 5 | 28.9% | 3.79 / 6.07 | 32.91 | 1/2 |
+
+Both streams produced identical normalized tokens across arms on all seven pairs. A native timing replay at 2155 s reproduced the extra deletion: “for” lost “us”. Both PR62 and conditional fusion kept “for us” there and “here” at 314 s. On the separate cached ES2002c reply at 1623.4 s, conditional fusion matched the aligned text exactly, including all three “no” tokens.
+
+Append `--lazy` to both live commands above. We ran arms sequentially on the same four logical processors, alternating order across the six clips. Routing matched, peak backlog reached 2.25 s and neither arm dropped blocks or reported busy warnings. Formal lag covers 155 and 33 common matches. The six-clip p95 difference was only 16 ms in one paired run. Keep defaults unchanged.
+
 ## Reproduce
 
 Run each command with the default and again with `--threshold 0.15`. For the AMI screen append `--start 465 --seconds 45`; for the paced excerpt append `--start 1190 --seconds 30 --paced`. For full real-time totals append only `--paced` to the default AMI command.

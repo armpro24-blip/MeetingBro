@@ -1,8 +1,9 @@
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from score_secondary import compare, filter_secondary, fuse_words, score_ami
+from score_secondary import compare, filter_secondary, fuse_words, score_ami, unambiguous_text
 
 
 def event(text, received, confidence=0.8, start=0):
@@ -52,3 +53,19 @@ def test_midpoint_rejection_keeps_the_word_on_its_original_stream():
     assert results["context"] == results["block"]
     assert results["context"][1] == {(0, 0): 1.5}
     assert results["accepted"] == (dict(words=1, edits=2, deletions=1, insertions=1), {}, 4)
+
+
+def test_conditional_alignment_matches_fusion_and_defers_possible_copies():
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    pieces = ["Ġyes", ",", "Ġplease", ".", "<|endoftext|>", "<|notimestamps|>"]
+    tokenizer = Tokenizer(models.WordLevel({w: i for i, w in enumerate(pieces)}))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
+    tokenizer.decoder = decoders.ByteLevel()
+    model = SimpleNamespace(hf_tokenizer=tokenizer, model=SimpleNamespace(is_multilingual=False))
+    reply = event("yes, please.", 2)
+    words = [word(" yes", 0, 0), word(" please", 0.2, 0)]
+    history = [event("yes", 1), event("yes please", 2)]
+    assert unambiguous_text(model, history, reply) == fuse_words(history, reply, words) == "yes please"
+    assert unambiguous_text(model, [event("YES PLEASE", 1)], reply) is None
+    assert unambiguous_text(model, [], dict(reply, confidence=0.5)) is None
